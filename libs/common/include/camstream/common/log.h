@@ -21,8 +21,10 @@ typedef enum camstream_log_level
 } camstream_log_level;
 
 /** @brief Writes a module-tagged printf-style diagnostic to standard error.
- * module and format must be valid strings. This function performs no explicit allocation;
- * separate stdio writes may interleave with output from other threads.
+ * module and format must be valid strings. Each record begins with
+ * "camstream-<module> <LEVEL>: mono_ms=<milliseconds|unavailable> ".
+ * The clock is monotonic, not wall time. Cooperating stdio writers cannot
+ * interleave within a record, and the caller's errno is preserved.
  */
 void camstream_log_write(const char* module, camstream_log_level level, const char* format, ...);
 

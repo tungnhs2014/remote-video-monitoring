@@ -85,6 +85,10 @@ class GStreamerController final
     static void on_handoff(GstElement* sink, GstBuffer* buffer, GstPad* pad, gpointer context) noexcept;
     static GstPadProbeReturn on_encoded_frame(GstPad* pad, GstPadProbeInfo* info, gpointer context) noexcept;
     static GstBusSyncReply on_bus_message(GstBus* bus, GstMessage* message, gpointer context) noexcept;
+    bool create_elements(std::string& error);
+    bool configure_elements(std::string& error);
+    bool build_graph(std::string& error);
+    bool enter_playing(std::string& error);
     void release_objects() noexcept;
 
     const MediaOutputConfig media_{};

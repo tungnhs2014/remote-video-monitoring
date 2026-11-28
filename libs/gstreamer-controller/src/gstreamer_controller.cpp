@@ -141,6 +141,134 @@ bool GStreamerController::accepts(const camstream_camera_stream_config_v1& activ
     return true;
 }
 
+bool GStreamerController::create_elements(std::string& error)
+{
+    pipeline_ = gst_pipeline_new("camstream-m5-session");
+    source_ = CAMSTREAM_SRC(gst_element_factory_make("camstreamsrc", "camera"));
+    const bool network = media_.mode == MediaOutputMode::RtpJpeg;
+    sink_ = gst_element_factory_make(network ? "udpsink" : "fakesink", network ? "network-sink" : "local-sink");
+    if (network)
+    {
+        queue_ = gst_element_factory_make("queue", "media-queue");
+        encoder_ = gst_element_factory_make("jpegenc", "jpeg-encoder");
+        payloader_ = gst_element_factory_make("rtpjpegpay", "jpeg-payloader");
+    }
+    if (pipeline_ == nullptr || source_ == nullptr || sink_ == nullptr ||
+            (network && (queue_ == nullptr || encoder_ == nullptr || payloader_ == nullptr)))
+    {
+        error = "required GStreamer pipeline or element factory unavailable";
+        return false;
+    }
+    return true;
+}
+
+bool GStreamerController::configure_elements(std::string& error)
+{
+    const bool network = media_.mode == MediaOutputMode::RtpJpeg;
+    if (!network && !has_properties(sink_, {"signal-handoffs", "sync"}))
+    {
+        error = "fakesink properties unavailable";
+        return false;
+    }
+    if (network && (!has_properties(queue_, {"max-size-buffers", "max-size-bytes", "max-size-time", "leaky"}) ||
+                           !has_properties(encoder_, {"quality"}) || !has_properties(payloader_, {"pt", "mtu"}) ||
+                           !has_properties(sink_, {"host", "port", "sync", "async"})))
+    {
+        error = "RTP/JPEG element properties unavailable";
+        return false;
+    }
+    if (network)
+    {
+        g_object_set(queue_, "max-size-buffers", maximum_queued_frames, "max-size-bytes", 0U, "max-size-time", G_GUINT64_CONSTANT(0),
+                "leaky", queue_leak_oldest, nullptr);
+        g_object_set(encoder_, "quality", 85, nullptr);
+        g_object_set(payloader_, "pt", rtp_payload_type, "mtu", rtp_mtu, nullptr);
+        g_object_set(sink_, "host", media_.host.c_str(), "port", static_cast<gint>(media_.port), "sync", FALSE, "async", FALSE, nullptr);
+    }
+    else
+    {
+        g_object_set(sink_, "signal-handoffs", TRUE, "sync", TRUE, nullptr);
+        if (g_signal_connect(sink_, "handoff", G_CALLBACK(on_handoff), this) == 0U)
+        {
+            error = "fakesink handoff connection failed";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool GStreamerController::build_graph(std::string& error)
+{
+    const bool network = media_.mode == MediaOutputMode::RtpJpeg;
+    source_added_ = gst_bin_add(GST_BIN(pipeline_), GST_ELEMENT(source_));
+    if (network)
+    {
+        queue_added_ = source_added_ && gst_bin_add(GST_BIN(pipeline_), queue_);
+        encoder_added_ = queue_added_ && gst_bin_add(GST_BIN(pipeline_), encoder_);
+        payloader_added_ = encoder_added_ && gst_bin_add(GST_BIN(pipeline_), payloader_);
+        sink_added_ = payloader_added_ && gst_bin_add(GST_BIN(pipeline_), sink_);
+    }
+    else
+    {
+        sink_added_ = source_added_ && gst_bin_add(GST_BIN(pipeline_), sink_);
+    }
+    bool force_link_failure = false;
+#ifdef CAMSTREAM_M7_TESTING
+    force_link_failure = std::exchange(fail_link_for_test_, false);
+#endif
+    const bool linked = !force_link_failure && source_added_ && sink_added_ &&
+                        (network ? gst_element_link_many(GST_ELEMENT(source_), queue_, encoder_, payloader_, sink_, nullptr)
+                                 : gst_element_link(GST_ELEMENT(source_), sink_));
+    if (!linked)
+    {
+        error = "GStreamer media graph construction or link failed";
+        return false;
+    }
+    if (network)
+    {
+        encoded_pad_ = gst_element_get_static_pad(encoder_, "src");
+        if (encoded_pad_ != nullptr)
+        {
+            encoded_probe_ = gst_pad_add_probe(encoded_pad_, GST_PAD_PROBE_TYPE_BUFFER, on_encoded_frame, this, nullptr);
+        }
+        if (encoded_probe_ == 0U)
+        {
+            error = "JPEG encoder frame observation could not be installed";
+        }
+    }
+    bus_ = gst_element_get_bus(pipeline_);
+    if (bus_ != nullptr)
+    {
+        gst_bus_set_sync_handler(bus_, on_bus_message, this, nullptr);
+    }
+    // Linking completed; later startup checks still run when probe setup reported an error.
+    return true;
+}
+
+bool GStreamerController::enter_playing(std::string& error)
+{
+    bool force_state_failure = false;
+#ifdef CAMSTREAM_M7_TESTING
+    force_state_failure = std::exchange(fail_state_for_test_, false);
+#endif
+    if (!error.empty())
+    {
+        return false;
+    }
+    if (bus_ == nullptr || force_state_failure || gst_element_set_state(pipeline_, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
+    {
+        error = "GStreamer pipeline could not enter PLAYING";
+        return false;
+    }
+    GstState state = GST_STATE_VOID_PENDING;
+    if (gst_element_get_state(pipeline_, &state, nullptr, 5 * GST_SECOND) != GST_STATE_CHANGE_SUCCESS || state != GST_STATE_PLAYING)
+    {
+        error = "GStreamer pipeline did not reach PLAYING";
+        return false;
+    }
+    return poll_bus(error);
+}
+
 bool GStreamerController::start(camstream_camera* camera, const camstream_camera_stream_config_v1& active,
         const std::string& plugin_path, std::string& error)
 {
@@ -174,130 +302,24 @@ bool GStreamerController::start(camstream_camera* camera, const camstream_camera
         return false;
     }
 
-    pipeline_ = gst_pipeline_new("camstream-m5-session");
-    source_ = CAMSTREAM_SRC(gst_element_factory_make("camstreamsrc", "camera"));
-    const bool network = media_.mode == MediaOutputMode::RtpJpeg;
-    sink_ = gst_element_factory_make(network ? "udpsink" : "fakesink", network ? "network-sink" : "local-sink");
-    if (network)
+    if (create_elements(error))
     {
-        queue_ = gst_element_factory_make("queue", "media-queue");
-        encoder_ = gst_element_factory_make("jpegenc", "jpeg-encoder");
-        payloader_ = gst_element_factory_make("rtpjpegpay", "jpeg-payloader");
-    }
-    if (pipeline_ == nullptr || source_ == nullptr || sink_ == nullptr ||
-            (network && (queue_ == nullptr || encoder_ == nullptr || payloader_ == nullptr)))
-    {
-        error = "required GStreamer pipeline or element factory unavailable";
-    }
-    else if (!camstream_src_bind(source_, camera, &active))
-    {
-        error = "camstreamsrc rejected the active HAL session";
-    }
-    else
-    {
-        bound_ = true;
-        frames_.store(0U, std::memory_order_relaxed);
-#ifdef CAMSTREAM_M5_TESTING
-        quiescence_started_.store(false, std::memory_order_release);
-#endif
-        bus_fault_.store(false, std::memory_order_relaxed);
-        bus_error_[0] = '\0';
-        if (!network && !has_properties(sink_, {"signal-handoffs", "sync"}))
+        if (!camstream_src_bind(source_, camera, &active))
         {
-            error = "fakesink properties unavailable";
-        }
-        else if (network && (!has_properties(queue_, {"max-size-buffers", "max-size-bytes", "max-size-time", "leaky"}) ||
-                                    !has_properties(encoder_, {"quality"}) || !has_properties(payloader_, {"pt", "mtu"}) ||
-                                    !has_properties(sink_, {"host", "port", "sync", "async"})))
-        {
-            error = "RTP/JPEG element properties unavailable";
+            error = "camstreamsrc rejected the active HAL session";
         }
         else
         {
-            if (network)
-            {
-                g_object_set(queue_, "max-size-buffers", maximum_queued_frames, "max-size-bytes", 0U, "max-size-time", G_GUINT64_CONSTANT(0),
-                        "leaky", queue_leak_oldest, nullptr);
-                g_object_set(encoder_, "quality", 85, nullptr);
-                g_object_set(payloader_, "pt", rtp_payload_type, "mtu", rtp_mtu, nullptr);
-                g_object_set(sink_, "host", media_.host.c_str(), "port", static_cast<gint>(media_.port), "sync", FALSE, "async", FALSE,
-                        nullptr);
-            }
-            else
-            {
-                g_object_set(sink_, "signal-handoffs", TRUE, "sync", TRUE, nullptr);
-            }
-        }
-        if (error.empty() && !network && g_signal_connect(sink_, "handoff", G_CALLBACK(on_handoff), this) == 0U)
-        {
-            error = "fakesink handoff connection failed";
-        }
-        if (error.empty())
-        {
-            source_added_ = gst_bin_add(GST_BIN(pipeline_), GST_ELEMENT(source_));
-            if (network)
-            {
-                queue_added_ = source_added_ && gst_bin_add(GST_BIN(pipeline_), queue_);
-                encoder_added_ = queue_added_ && gst_bin_add(GST_BIN(pipeline_), encoder_);
-                payloader_added_ = encoder_added_ && gst_bin_add(GST_BIN(pipeline_), payloader_);
-                sink_added_ = payloader_added_ && gst_bin_add(GST_BIN(pipeline_), sink_);
-            }
-            else
-            {
-                sink_added_ = source_added_ && gst_bin_add(GST_BIN(pipeline_), sink_);
-            }
-            bool force_link_failure = false;
-#ifdef CAMSTREAM_M7_TESTING
-            force_link_failure = std::exchange(fail_link_for_test_, false);
+            bound_ = true;
+            frames_.store(0U, std::memory_order_relaxed);
+#ifdef CAMSTREAM_M5_TESTING
+            quiescence_started_.store(false, std::memory_order_release);
 #endif
-            const bool linked = !force_link_failure && source_added_ && sink_added_ &&
-                    (network ? gst_element_link_many(GST_ELEMENT(source_), queue_, encoder_, payloader_, sink_, nullptr)
-                             : gst_element_link(GST_ELEMENT(source_), sink_));
-            if (!linked)
+            bus_fault_.store(false, std::memory_order_relaxed);
+            bus_error_[0] = '\0';
+            if (configure_elements(error) && build_graph(error) && enter_playing(error))
             {
-                error = "GStreamer media graph construction or link failed";
-            }
-            else
-            {
-                if (network)
-                {
-                    encoded_pad_ = gst_element_get_static_pad(encoder_, "src");
-                    if (encoded_pad_ != nullptr)
-                    {
-                        encoded_probe_ = gst_pad_add_probe(encoded_pad_, GST_PAD_PROBE_TYPE_BUFFER, on_encoded_frame, this, nullptr);
-                    }
-                    if (encoded_probe_ == 0U)
-                    {
-                        error = "JPEG encoder frame observation could not be installed";
-                    }
-                }
-                bus_ = gst_element_get_bus(pipeline_);
-                if (bus_ != nullptr)
-                {
-                    gst_bus_set_sync_handler(bus_, on_bus_message, this, nullptr);
-                }
-                bool force_state_failure = false;
-#ifdef CAMSTREAM_M7_TESTING
-                force_state_failure = std::exchange(fail_state_for_test_, false);
-#endif
-                if (error.empty() && (bus_ == nullptr || force_state_failure ||
-                                             gst_element_set_state(pipeline_, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE))
-                {
-                    error = "GStreamer pipeline could not enter PLAYING";
-                }
-                else if (error.empty())
-                {
-                    GstState state = GST_STATE_VOID_PENDING;
-                    if (gst_element_get_state(pipeline_, &state, nullptr, 5 * GST_SECOND) != GST_STATE_CHANGE_SUCCESS ||
-                            state != GST_STATE_PLAYING)
-                    {
-                        error = "GStreamer pipeline did not reach PLAYING";
-                    }
-                    else if (poll_bus(error))
-                    {
-                        return true;
-                    }
-                }
+                return true;
             }
         }
     }

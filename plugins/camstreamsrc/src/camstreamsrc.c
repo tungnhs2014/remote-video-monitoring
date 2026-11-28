@@ -5,6 +5,9 @@
 
 #include <string.h>
 
+GST_DEBUG_CATEGORY_STATIC(camstream_src_debug);
+#define GST_CAT_DEFAULT camstream_src_debug
+
 enum
 {
     WAIT_TIMEOUT_MS = 100
@@ -84,6 +87,7 @@ gboolean camstream_src_bind(
     source->stop_intent = FALSE;
     source->faulted = FALSE;
     g_mutex_unlock(&source->lock);
+    GST_DEBUG_OBJECT(source, "%s HAL session", camera == NULL ? "unbound" : "bound");
     return TRUE;
 }
 
@@ -91,9 +95,14 @@ void camstream_src_request_stop(CamstreamSrc* source)
 {
     g_return_if_fail(CAMSTREAM_IS_SRC(source));
     g_mutex_lock(&source->lock);
+    const gboolean changed = !source->stop_intent;
     source->stop_intent = TRUE;
     source->flushing = TRUE;
     g_mutex_unlock(&source->lock);
+    if (changed)
+    {
+        GST_DEBUG_OBJECT(source, "source stop requested");
+    }
 }
 
 gboolean camstream_src_retry_pending_release(CamstreamSrc* source)
@@ -171,6 +180,10 @@ static gboolean camstream_src_start(GstBaseSrc* base)
         source->have_sequence = FALSE;
     }
     g_mutex_unlock(&source->lock);
+    if (ready)
+    {
+        GST_DEBUG_OBJECT(source, "source started");
+    }
     return ready;
 }
 
@@ -181,6 +194,7 @@ static gboolean camstream_src_stop(GstBaseSrc* base)
     source->stop_intent = TRUE;
     source->started = FALSE;
     g_mutex_unlock(&source->lock);
+    GST_DEBUG_OBJECT(source, "source stopped");
     return TRUE;
 }
 
@@ -188,8 +202,13 @@ static gboolean camstream_src_unlock(GstBaseSrc* base)
 {
     CamstreamSrc* source = CAMSTREAM_SRC(base);
     g_mutex_lock(&source->lock);
+    const gboolean changed = !source->flushing;
     source->flushing = TRUE;
     g_mutex_unlock(&source->lock);
+    if (changed)
+    {
+        GST_DEBUG_OBJECT(source, "source flushing requested");
+    }
     return TRUE;
 }
 
@@ -197,11 +216,16 @@ static gboolean camstream_src_unlock_stop(GstBaseSrc* base)
 {
     CamstreamSrc* source = CAMSTREAM_SRC(base);
     g_mutex_lock(&source->lock);
+    const gboolean resumed = !source->stop_intent && source->flushing;
     if (!source->stop_intent)
     {
         source->flushing = FALSE;
     }
     g_mutex_unlock(&source->lock);
+    if (resumed)
+    {
+        GST_DEBUG_OBJECT(source, "source flushing cleared");
+    }
     return TRUE;
 }
 
@@ -245,6 +269,36 @@ static GstClockTime running_time(GstElement* element)
     const GstClockTime base = gst_element_get_base_time(element);
     gst_object_unref(clock);
     return now >= base ? now - base : 0U;
+}
+
+/* The caller owns both the HAL token and any unpublished output on every path. */
+static gboolean copy_frame_payload(const camstream_camera_frame_v1* frame, gsize row_bytes, gsize image_bytes, gboolean fail_allocation,
+        GstBuffer** output, const char** failure)
+{
+    *output = fail_allocation ? NULL : gst_buffer_new_allocate(NULL, image_bytes, NULL);
+    if (*output == NULL)
+    {
+        *failure = "GstBuffer allocation failed";
+        return FALSE;
+    }
+    GstMapInfo map = GST_MAP_INFO_INIT;
+    if (!gst_buffer_map(*output, &map, GST_MAP_WRITE))
+    {
+        *failure = "GstBuffer map failed";
+        return FALSE;
+    }
+    if (map.size < image_bytes)
+    {
+        gst_buffer_unmap(*output, &map);
+        *failure = "GstBuffer mapping is shorter than the active frame";
+        return FALSE;
+    }
+    for (guint32 row = 0U; row < frame->height; ++row)
+    {
+        memcpy(map.data + (gsize)row * row_bytes, frame->planes[0].data + (gsize)row * frame->planes[0].stride, row_bytes);
+    }
+    gst_buffer_unmap(*output, &map);
+    return TRUE;
 }
 
 static GstFlowReturn camstream_src_create(GstPushSrc* push, GstBuffer** published)
@@ -329,33 +383,13 @@ static GstFlowReturn camstream_src_create(GstPushSrc* push, GstBuffer** publishe
     const gboolean fail_allocation = source->fail_allocation_once;
     source->fail_allocation_once = FALSE;
     g_mutex_unlock(&source->lock);
-    output = fail_allocation ? NULL : gst_buffer_new_allocate(NULL, image_bytes, NULL);
 #else
-    output = gst_buffer_new_allocate(NULL, image_bytes, NULL);
+    const gboolean fail_allocation = FALSE;
 #endif
-    if (output == NULL)
+    if (!copy_frame_payload(&frame, row_bytes, image_bytes, fail_allocation, &output, &failure))
     {
-        failure = "GstBuffer allocation failed";
         goto done;
     }
-    GstMapInfo map = GST_MAP_INFO_INIT;
-    if (!gst_buffer_map(output, &map, GST_MAP_WRITE))
-    {
-        failure = "GstBuffer map failed";
-        goto done;
-    }
-    if (map.size < image_bytes)
-    {
-        gst_buffer_unmap(output, &map);
-        failure = "GstBuffer mapping is shorter than the active frame";
-        goto done;
-    }
-    for (guint32 row = 0U; row < active.height; ++row)
-    {
-        memcpy(map.data + (gsize)row * row_bytes, frame.planes[0].data + (gsize)row * frame.planes[0].stride,
-                row_bytes);
-    }
-    gst_buffer_unmap(output, &map);
 
     if (camstream_camera_release_frame(camera, token) != CAMSTREAM_CAMERA_STATUS_OK)
     {
@@ -435,6 +469,7 @@ static void camstream_src_finalize(GObject* object)
 
 static void camstream_src_class_init(CamstreamSrcClass* klass)
 {
+    GST_DEBUG_CATEGORY_INIT(camstream_src_debug, "camstreamsrc", 0, "Camera HAL copy-first source");
     GObjectClass* object_class = G_OBJECT_CLASS(klass);
     GstElementClass* element_class = GST_ELEMENT_CLASS(klass);
     GstBaseSrcClass* base_class = GST_BASE_SRC_CLASS(klass);
@@ -445,11 +480,11 @@ static void camstream_src_class_init(CamstreamSrcClass* klass)
     gst_element_class_add_static_pad_template(element_class, &source_template);
     base_class->get_caps = camstream_src_get_caps;
     base_class->set_caps = camstream_src_set_caps;
-    base_class->start = camstream_src_start;
-    base_class->stop = camstream_src_stop;
-    base_class->unlock = camstream_src_unlock;
-    base_class->unlock_stop = camstream_src_unlock_stop;
-    push_class->create = camstream_src_create;
+    base_class->start = GST_DEBUG_FUNCPTR(camstream_src_start);
+    base_class->stop = GST_DEBUG_FUNCPTR(camstream_src_stop);
+    base_class->unlock = GST_DEBUG_FUNCPTR(camstream_src_unlock);
+    base_class->unlock_stop = GST_DEBUG_FUNCPTR(camstream_src_unlock_stop);
+    push_class->create = GST_DEBUG_FUNCPTR(camstream_src_create);
 }
 
 static void camstream_src_init(CamstreamSrc* source)

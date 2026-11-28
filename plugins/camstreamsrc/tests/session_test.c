@@ -127,6 +127,11 @@ static gboolean run_session(const char* module, const char* identifier, gboolean
     GstElement* source = gst_element_factory_make("camstreamsrc", "camera");
     GstElement* sink = gst_element_factory_make("fakesink", "sink");
     CHECK(pipeline != NULL && source != NULL && sink != NULL);
+#ifndef GST_DISABLE_GST_DEBUG
+    GstDebugCategory* category = NULL;
+    GST_DEBUG_CATEGORY_GET(category, "camstreamsrc");
+    CHECK(category != NULL);
+#endif
     CHECK(camstream_src_bind(CAMSTREAM_SRC(source), camera, &active));
     g_object_set(sink, "signal-handoffs", TRUE, "sync", FALSE, NULL);
     g_signal_connect(sink, "handoff", G_CALLBACK(on_handoff), &observed);

@@ -21,12 +21,6 @@ constexpr std::uint32_t maximum_dimension = 8192U;
 constexpr std::uint32_t maximum_fps_numerator = 240000U;
 constexpr std::uint32_t maximum_fps_denominator = 1001U;
 
-std::uint64_t monotonic_ms()
-{
-    return static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-}
-
 const char* safe_error(camstream_camera_status_t status)
 {
     switch (status)
@@ -107,24 +101,23 @@ template <typename Action> grpc::Status invoke(const char* operation, grpc::Serv
     }
     catch (const std::exception& error)
     {
-        CAM_LOGE("mono_ms=%llu operation=%s exception=%s", static_cast<unsigned long long>(monotonic_ms()), operation, error.what());
+        CAM_LOGE("operation=%s exception=%s", operation, error.what());
         result = grpc::Status(grpc::StatusCode::INTERNAL, "internal camera service error");
     }
     catch (...)
     {
-        CAM_LOGE("mono_ms=%llu operation=%s unknown exception", static_cast<unsigned long long>(monotonic_ms()), operation);
+        CAM_LOGE("operation=%s unknown exception", operation);
         result = grpc::Status(grpc::StatusCode::INTERNAL, "internal camera service error");
     }
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
     if (result.ok())
     {
-        CAM_LOGI("mono_ms=%llu operation=%s outcome=OK duration_ms=%lld", static_cast<unsigned long long>(monotonic_ms()), operation,
-                static_cast<long long>(elapsed.count()));
+        CAM_LOGI("operation=%s outcome=OK duration_ms=%lld", operation, static_cast<long long>(elapsed.count()));
     }
     else
     {
-        CAM_LOGW("mono_ms=%llu operation=%s outcome=%d duration_ms=%lld", static_cast<unsigned long long>(monotonic_ms()), operation,
-                static_cast<int>(result.error_code()), static_cast<long long>(elapsed.count()));
+        CAM_LOGW("operation=%s outcome=%d duration_ms=%lld", operation, static_cast<int>(result.error_code()),
+                static_cast<long long>(elapsed.count()));
     }
     return result;
 }
@@ -311,8 +304,7 @@ grpc::Status CameraControlAdapter::ConfigureCamera(grpc::ServerContext* context,
                 {
                     return mapped;
                 }
-                CAM_LOGI("mono_ms=%llu camera=camera0 operation=ConfigureCamera generation=%llu state=configured",
-                        static_cast<unsigned long long>(monotonic_ms()),
+                CAM_LOGI("camera=camera0 operation=ConfigureCamera generation=%llu state=configured",
                         static_cast<unsigned long long>(result.committed_status->generation));
 #ifdef CAMSTREAM_M6_TESTING
                 if (after_commit_hook_)
@@ -349,8 +341,7 @@ grpc::Status CameraControlAdapter::StartStream(grpc::ServerContext* context, con
                 {
                     return mapped;
                 }
-                CAM_LOGI("mono_ms=%llu camera=camera0 operation=StartStream generation=%llu state=streaming",
-                        static_cast<unsigned long long>(monotonic_ms()),
+                CAM_LOGI("camera=camera0 operation=StartStream generation=%llu state=streaming",
                         static_cast<unsigned long long>(result.committed_status->generation));
 #ifdef CAMSTREAM_M6_TESTING
                 if (after_commit_hook_)
@@ -387,8 +378,7 @@ grpc::Status CameraControlAdapter::StopStream(grpc::ServerContext* context, cons
                 {
                     return mapped;
                 }
-                CAM_LOGI("mono_ms=%llu camera=camera0 operation=StopStream generation=%llu state=idle",
-                        static_cast<unsigned long long>(monotonic_ms()),
+                CAM_LOGI("camera=camera0 operation=StopStream generation=%llu state=idle",
                         static_cast<unsigned long long>(result.committed_status->generation));
                 if (context->IsCancelled())
                 {

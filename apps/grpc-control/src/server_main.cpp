@@ -7,7 +7,6 @@
 
 #include <arpa/inet.h>
 #include <cerrno>
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -20,12 +19,6 @@
 
 namespace
 {
-
-std::uint64_t monotonic_ms()
-{
-    return static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-}
 
 bool loopback_listener(const std::string& address)
 {
@@ -171,33 +164,30 @@ int main(int argc, char* argv[])
         std::unique_ptr<grpc::Server> server = builder.BuildAndStart();
         if (!server)
         {
-            CAM_LOGE("mono_ms=%llu server startup failed listen=%s", static_cast<unsigned long long>(monotonic_ms()), address.c_str());
+            CAM_LOGE("server startup failed listen=%s", address.c_str());
             return 1;
         }
-        CAM_LOGI("mono_ms=%llu server started listen=%s security=plaintext_%s", static_cast<unsigned long long>(monotonic_ms()),
-                address.c_str(), loopback_listener(address) ? "loopback" : "trusted_lab_opt_in");
-        CAM_LOGI("mono_ms=%llu media mode=%s destination=%s:%u", static_cast<unsigned long long>(monotonic_ms()),
-                media.mode == camstream::MediaOutputMode::Local ? "local" : "rtp-jpeg", media.host.empty() ? "none" : media.host.c_str(),
-                static_cast<unsigned>(media.port));
+        CAM_LOGI("server started listen=%s security=plaintext_%s", address.c_str(),
+                loopback_listener(address) ? "loopback" : "trusted_lab_opt_in");
+        CAM_LOGI("media mode=%s destination=%s:%u", media.mode == camstream::MediaOutputMode::Local ? "local" : "rtp-jpeg",
+                media.host.empty() ? "none" : media.host.c_str(), static_cast<unsigned>(media.port));
 
         int signal_number = 0;
         const int signal_result = sigwait(&stop_signals, &signal_number);
-        CAM_LOGI("mono_ms=%llu server shutdown signal=%d result=%d", static_cast<unsigned long long>(monotonic_ms()), signal_number,
-                signal_result);
+        CAM_LOGI("server shutdown signal=%d result=%d", signal_number, signal_result);
         server->Shutdown();
         server->Wait();
         const camstream::CameraServiceResult stopped = service.stop();
         if (!stopped.success)
         {
-            CAM_LOGE("mono_ms=%llu service shutdown cleanup failed: %s", static_cast<unsigned long long>(monotonic_ms()),
-                    stopped.detail.c_str());
+            CAM_LOGE("service shutdown cleanup failed: %s", stopped.detail.c_str());
             return 1;
         }
         return signal_result == 0 ? 0 : 1;
     }
     catch (const std::exception& error)
     {
-        CAM_LOGE("mono_ms=%llu server exception: %s", static_cast<unsigned long long>(monotonic_ms()), error.what());
+        CAM_LOGE("server exception: %s", error.what());
         return 1;
     }
 }

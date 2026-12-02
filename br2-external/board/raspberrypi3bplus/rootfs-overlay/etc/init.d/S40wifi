@@ -1,0 +1,188 @@
+#!/bin/sh
+
+# Wi-Fi is optional at boot; provision credentials locally after flashing.
+IFACE=wlan0
+CONF=/etc/wpa_supplicant.conf
+WPA_PID=/run/wpa_supplicant-${IFACE}.pid
+DHCP_PID=/run/udhcpc-${IFACE}.pid
+
+process_alive()
+{
+    kill -0 "$1" 2>/dev/null || return 1
+    [ -r "/proc/$1/stat" ] || return 1
+    IFS= read -r process_stat < "/proc/$1/stat" || return 1
+    process_state=${process_stat##*) }
+    process_state=${process_state%% *}
+    case "$process_state" in
+        Z|X|x) return 1 ;;
+    esac
+}
+
+matches_process()
+{
+    expected_exe=$(readlink -f "$(command -v "$2")") || return 1
+    actual_exe=$(readlink "/proc/$1/exe") || return 1
+    [ "$actual_exe" = "$expected_exe" ] || return 1
+
+    # udhcpc may appear as a BusyBox applet rather than as its own executable.
+    tr '\000' '\n' < "/proc/$1/cmdline" | awk -v kind="$2" -v iface="$IFACE" -v pidfile="$3" -v conf="$CONF" '
+        NR == 1 {
+            command = $0
+            sub(/^.*\//, "", command)
+            if (command == kind) owned = 1
+            if (command == "busybox" && kind == "udhcpc") busybox = 1
+        }
+        NR == 2 && busybox && $0 == "udhcpc" { owned = 1 }
+        previous == "-i" && $0 == iface { interface = 1 }
+        previous == "-P" && $0 == pidfile && kind == "wpa_supplicant" { pid_option = 1 }
+        previous == "-p" && $0 == pidfile && kind == "udhcpc" { pid_option = 1 }
+        previous == "-c" && $0 == conf { config_option = 1 }
+        { previous = $0 }
+        END {
+            if (kind == "wpa_supplicant") exit !(owned && interface && pid_option && config_option)
+            exit !(owned && interface && pid_option)
+        }
+    '
+}
+
+pid_state()
+{
+    pid_file=$1
+    kind=$2
+    if [ ! -e "$pid_file" ] && [ ! -L "$pid_file" ]; then
+        return 1
+    fi
+    if [ -L "$pid_file" ] || [ ! -f "$pid_file" ]; then
+        return 2
+    fi
+
+    IFS= read -r pid < "$pid_file" || return 1
+    case "$pid" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "$pid" -gt 1 ] 2>/dev/null || return 1
+    process_alive "$pid" || return 1
+    matches_process "$pid" "$kind" "$pid_file" && return 0
+    process_alive "$pid" || return 1
+    return 2
+}
+
+stop_pid()
+{
+    pid_file=$1
+    kind=$2
+    if pid_state "$pid_file" "$kind"; then
+        managed_pid=$pid
+    else
+        state=$?
+        if [ "$state" -eq 1 ]; then
+            rm -f "$pid_file"
+            return 0
+        fi
+        echo "Wi-Fi: refusing to stop an unowned $kind PID" >&2
+        return 1
+    fi
+
+    if ! kill "$managed_pid" 2>/dev/null && process_alive "$managed_pid"; then
+        echo "Wi-Fi: failed to signal $kind PID $managed_pid" >&2
+        return 1
+    fi
+
+    count=0
+    while process_alive "$managed_pid"; do
+        if [ "$count" -ge 5 ]; then
+            echo "Wi-Fi: $kind PID $managed_pid did not stop" >&2
+            return 1
+        fi
+        sleep 1
+        count=$((count + 1))
+    done
+
+    rm -f "$pid_file"
+}
+
+wait_for_interface()
+{
+    count=0
+    while [ "$count" -lt 15 ]; do
+        [ -d "/sys/class/net/$IFACE" ] && return 0
+        sleep 1
+        count=$((count + 1))
+    done
+    return 1
+}
+
+start()
+{
+    if [ ! -r "$CONF" ]; then
+        echo "Wi-Fi: no local credentials; skipping"
+        return 0
+    fi
+
+    if ! wait_for_interface; then
+        echo "Wi-Fi: $IFACE unavailable" >&2
+        return 1
+    fi
+
+    wpa_running=0
+    if pid_state "$WPA_PID" wpa_supplicant; then
+        wpa_running=1
+    else
+        state=$?
+        if [ "$state" -eq 2 ]; then
+            echo "Wi-Fi: unowned wpa_supplicant PID file" >&2
+            return 1
+        fi
+    fi
+
+    dhcp_running=0
+    if pid_state "$DHCP_PID" udhcpc; then
+        dhcp_running=1
+    else
+        state=$?
+        if [ "$state" -eq 2 ]; then
+            echo "Wi-Fi: unowned udhcpc PID file" >&2
+            return 1
+        fi
+    fi
+
+    mkdir -p /run/wpa_supplicant
+    ip link set "$IFACE" up || return 1
+    started_wpa=0
+    if [ "$wpa_running" -eq 0 ]; then
+        rm -f "$WPA_PID"
+        if ! wpa_supplicant -B -P "$WPA_PID" -D nl80211 -i "$IFACE" -c "$CONF"; then
+            stop_pid "$WPA_PID" wpa_supplicant || return 1
+            return 1
+        fi
+        started_wpa=1
+    fi
+    if [ "$dhcp_running" -eq 0 ]; then
+        rm -f "$DHCP_PID"
+        if ! udhcpc -b -p "$DHCP_PID" -i "$IFACE"; then
+            stop_pid "$DHCP_PID" udhcpc || true
+            if [ "$started_wpa" -eq 1 ]; then
+                stop_pid "$WPA_PID" wpa_supplicant || true
+            fi
+            return 1
+        fi
+    fi
+}
+
+stop()
+{
+    stop_failed=0
+    stop_pid "$DHCP_PID" udhcpc || stop_failed=1
+    stop_pid "$WPA_PID" wpa_supplicant || stop_failed=1
+    [ "$stop_failed" -eq 0 ] || return 1
+    if [ -d "/sys/class/net/$IFACE" ]; then
+        ip link set "$IFACE" down || return 1
+    fi
+}
+
+case "$1" in
+    start) start ;;
+    stop) stop ;;
+    restart) stop && start ;;
+    *) echo "Usage: $0 {start|stop|restart}" >&2; exit 1 ;;
+esac

@@ -1,0 +1,9 @@
+# Copy this file to /etc/wpa_supplicant.conf on the Pi after flashing.
+# Replace the example values privately on the local console.
+ctrl_interface=/run/wpa_supplicant
+update_config=0
+network={
+    ssid="YOUR_LAB_SSID"
+    psk="YOUR_LAB_PASSWORD"
+    key_mgmt=WPA-PSK
+}

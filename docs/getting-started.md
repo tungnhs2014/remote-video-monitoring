@@ -1,86 +1,428 @@
 # Getting started
 
-This is a first-run path for a BeagleBone Black (BBB) camera session controlled from Ubuntu. The commands are owner instructions checked against the repository; this documentation task did not build an image or operate hardware. Read [system architecture](system-architecture.md) first if the separate control and video paths are unfamiliar.
+This is the first-run procedure for an Ubuntu development host and either a BeagleBone Black (BBB) or Raspberry Pi 3 Model B+ (Pi). Every command block names its execution location. Hardware, microSD and network actions are owner-only. Use an isolated, trusted lab: gRPC is plaintext and media is unauthenticated UDP.
 
-## Before you begin
+The [architecture guide](architecture.md#purpose-and-example) follows an **illustrative, unverified** 30 FPS C270 request. The executable example below uses a 15 FPS request from earlier BBB evidence; on either current board, choose a mode actually returned by `capabilities` and measure delivered Ubuntu FPS separately.
 
-You should be comfortable with a Linux terminal, network interface addresses and the difference between a file path and a device node. The [applied concepts guide](applied-embedded-linux.md) explains V4L2, HAL ownership, GStreamer and Buildroot as they appear in this system. The host and BBB are different machines: the host compiler produces Ubuntu binaries; Buildroot produces ARM firmware.
+## Prepare Ubuntu and source inputs
 
-Have an Ubuntu development computer, a BBB with reliable power and network access, a microSD card whose contents may be erased, and a USB UVC camera. The owner previously checked a Logitech C270 at configured YUYV 640×480, 15 FPS; this does not guarantee other cameras or sustained delivery. Use an isolated, trusted lab network for the current plaintext gRPC and unauthenticated UDP setup.
+**Ubuntu.** Have an RVM checkout, a C11/C++17 compiler, CMake 3.16+, `pkg-config`, GLib/GStreamer development libraries, gRPC/Protobuf development libraries and generators, Git, and Buildroot's [required host tools](https://buildroot.org/downloads/manual/manual.html). On Ubuntu 22.04, the previously reviewed package set was:
 
-## Prepare the checkouts and Ubuntu host
-
-The checked-in [BBB defconfig](../br2-external/configs/rvm_bbb_defconfig) and [package](../br2-external/package/remote-video-monitoring/remote-video-monitoring.mk) live in `br2-external/`. This checkout was inspected on Ubuntu 22.04.5 LTS with Buildroot tag `2026.02.3` at commit `679b9ead7620bbf193620d1ebf56f53c1764d37a`. That is a verified **source input**, not proof that a new host can build or boot the firmware. The following is an owner-run preparation recipe for a fresh checkout **after these documentation changes are published**:
-
-```sh
-mkdir -p "$HOME/TungNHS/camstream-workspace/sources"
-git clone https://github.com/tungnhs2014/remote-video-monitoring.git "$HOME/TungNHS/remote-video-monitoring"
-git clone https://gitlab.com/buildroot.org/buildroot.git \
-  "$HOME/TungNHS/camstream-workspace/sources/buildroot-2026.02.3"
-BR_SRC="$HOME/TungNHS/camstream-workspace/sources/buildroot-2026.02.3"
-git -C "$BR_SRC" checkout --detach 2026.02.3
-test "$(git -C "$BR_SRC" rev-parse HEAD)" = 679b9ead7620bbf193620d1ebf56f53c1764d37a
-grep '^export BR2_VERSION := 2026.02.3$' "$BR_SRC/Makefile"
-cd "$HOME/TungNHS/remote-video-monitoring"
-```
-
-If RVM is already checked out, keep it and verify `git remote -v` and `git status --short` instead of cloning over it. If the Buildroot tag or commit differs, stop and inspect the source; do not silently use a newer release with this defconfig. The [official Buildroot tag](https://gitlab.com/buildroot.org/buildroot/-/tags/2026.02.3) identifies the expected source. `SITE_METHOD=local` later copies the **current RVM working tree**, so a fresh clone of an older published revision will not contain uncommitted documentation or code changes.
-
-Ubuntu development needs a C11/C++17 compiler, CMake 3.16+, `pkg-config`, GStreamer/GLib headers, and matching Protobuf/gRPC tools and libraries. Buildroot additionally needs the [mandatory host utilities listed in its manual](https://buildroot.org/downloads/manual/manual.html), source downloads and substantial free disk space. On Ubuntu 22.04, these package names were checked against the local package index; **installation was not run as part of this documentation task**. A newcomer can review the names with `apt-cache policy`, then install the missing packages on their own host:
+Run the Ubuntu command blocks in one shell, or reassign `RVM_WORKSPACE`, `RVM_ROOT`, `BR_SRC`, `BR_OUT` and `BOARD` to the recorded values when opening a new shell.
 
 ```sh
 sudo apt update
-sudo apt install build-essential binutils diffutils findutils gawk sed \
-  cmake pkg-config git ca-certificates \
+sudo apt install build-essential binutils diffutils findutils gawk sed cmake pkg-config git ca-certificates \
   libglib2.0-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   libgrpc++-dev libprotobuf-dev protobuf-compiler protobuf-compiler-grpc \
-  gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-  gstreamer1.0-plugins-bad bc bzip2 cpio file gzip patch perl rsync \
-  tar unzip wget xz-utils python3
+  gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+  bc bzip2 cpio dosfstools e2fsprogs file gzip patch perl rsync tar unzip util-linux wget xz-utils python3
 ```
 
-Package names vary on other Ubuntu releases. These are development-host tools; Buildroot uses its own cross toolchain and target packages. Check the tools and libraries before configuring CMake:
+Package names may vary on another Ubuntu release. Check that host headers and libraries match before configuring CMake. Buildroot uses its own target sysroot; host packages do not replace missing ARM dependencies.
 
 ```sh
-cmake --version
-cc --version
-c++ --version
-pkg-config --modversion gstreamer-1.0 gstreamer-base-1.0 glib-2.0
-pkg-config --modversion grpc++ protobuf
+RVM_WORKSPACE="${RVM_WORKSPACE:-$HOME/rvm-workspace}"
+RVM_ROOT="$RVM_WORKSPACE/remote-video-monitoring"
+if [ ! -d "$RVM_ROOT/.git" ]; then
+  if [ -e "$RVM_ROOT" ] || [ -L "$RVM_ROOT" ]; then
+    echo 'Existing path is not an RVM Git checkout; stop' >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "$RVM_ROOT")" || exit 1
+  git clone https://github.com/tungnhs2014/remote-video-monitoring.git "$RVM_ROOT" || exit 1
+fi
+test -f "$RVM_ROOT/CMakeLists.txt" || exit 1
+git -C "$RVM_ROOT" rev-parse HEAD
+git -C "$RVM_ROOT" status --short
+test -z "$(git -C "$RVM_ROOT" status --porcelain)" || {
+  echo 'RVM source has local changes; record and resolve before a reproducible build' >&2
+  exit 1
+}
+pkg-config --modversion gstreamer-1.0 gstreamer-base-1.0 glib-2.0 grpc++ protobuf
 protoc --version
 command -v grpc_cpp_plugin
-test -x /usr/bin/file
-gst-inspect-1.0 udpsrc
-gst-inspect-1.0 rtpjpegdepay
-gst-inspect-1.0 jpegdec
 ```
 
-A missing tool, `pkg-config` module or GStreamer factory means host setup is incomplete. These checks do not validate the BBB image. Verify free disk space and network access for Buildroot downloads before its first build; the [build guide](build-and-deployment.md#build-and-inspect-the-bbb-image-on-ubuntu) explains the output directories and expected `rootfs.ext4`/`sdcard.img` files.
+If the target directory already exists but is not an RVM Git checkout, stop and inspect it rather than cloning over it. Buildroot's local-source package copies the **working tree**, including uncommitted application changes.
 
-## 1. Build the Ubuntu client
-
-From the RVM repository root on Ubuntu:
+The known Buildroot input is tag `2026.02.3` at commit `679b9ead7620bbf193620d1ebf56f53c1764d37a`. Fetch it separately and verify identity before using either board defconfig:
 
 ```sh
+BR_SRC="$RVM_WORKSPACE/buildroot-2026.02.3"
+mkdir -p "$(dirname "$BR_SRC")"
+if [ ! -d "$BR_SRC/.git" ]; then
+  if [ -e "$BR_SRC" ] || [ -L "$BR_SRC" ]; then
+    echo 'Existing Buildroot path is not a Git checkout; stop' >&2
+    exit 1
+  fi
+  git clone --branch 2026.02.3 https://gitlab.com/buildroot.org/buildroot.git "$BR_SRC" || exit 1
+fi
+test "$(git -C "$BR_SRC" rev-parse HEAD)" = 679b9ead7620bbf193620d1ebf56f53c1764d37a || exit 1
+test -z "$(git -C "$BR_SRC" status --porcelain)" || exit 1
+```
+
+If the Buildroot directory already exists, verify it instead of cloning. Stop on a tag/commit mismatch; a new Buildroot version is a separate compatibility decision. Record available disk space and downloads for a first build.
+
+## Build and test the Ubuntu host
+
+**Ubuntu, from `RVM_ROOT`.** These commands create only local build output. `CAMSTREAM_ENABLE_GRPC=ON` is required for the client/server; `BUILD_TESTING=ON` enables the test receiver and CTest registrations.
+
+```sh
+cd "$RVM_ROOT"
 cmake -S . -B .local-artifacts/host -DCAMSTREAM_ENABLE_GRPC=ON -DBUILD_TESTING=ON
 cmake --build .local-artifacts/host --parallel
 ctest --test-dir .local-artifacts/host --output-on-failure
 test -x .local-artifacts/host/apps/grpc-control/camstream-grpc-client
+GST_PLUGIN_PATH="$RVM_ROOT/.local-artifacts/host/plugins/camstreamsrc" gst-inspect-1.0 camstreamsrc
 ```
 
-The executable is `.local-artifacts/host/apps/grpc-control/camstream-grpc-client`. Host tests use simulated or fake I/O and do not prove ARM build or BBB camera behavior. If CMake cannot find gRPC/Protobuf, compare its error with the installed host development files; do not substitute BBB libraries. The [engineering build guide](build-and-deployment.md) describes cross-build and artifact inspection.
+Host tests exercise simulated and fake-I/O paths according to available dependencies. They do not prove ARM compilation or a physical camera result. See [verification](verification.md) for test groups, sanitizer limitations and evidence recording.
 
-## 2. Prepare and boot the BBB image
+## Build separate board firmware
 
-Follow [Buildroot image creation and inspection](build-and-deployment.md#build-and-inspect-the-bbb-image-on-ubuntu), then the [guarded microSD procedure](build-and-deployment.md#flash-and-boot-the-microsd-card). The owner confirms the whole disk before `dd`; this page intentionally does not duplicate destructive commands.
+**Ubuntu.** Choose **one** board for a command run. Use distinct empty output directories and record both paths. The `BR2_EXTERNAL` tree is shared; the defconfigs select different kernels, boot inputs and root filesystem overlays. The Raspberry Pi configuration is ARM32 despite its Cortex-A53 CPU.
 
-For BBB microSD boot, power the board down, insert the prepared card, hold the **BOOT** switch while applying power, then release it after power-up starts. The [official BBB boot-mode description](https://docs.beagleboard.org/boards/beaglebone/black/ch05.html#boot-modes) explains why this selects microSD over the normal eMMC path; pressing RESET alone does not resample the boot pins. Do **not** run an eMMC flasher as part of this procedure. On the booted BBB, use the checks in the build guide to confirm the root filesystem, server and init script are from the intended image. A populated Ubuntu `target/` directory alone does not establish what the board booted.
+```sh
+cd "$RVM_ROOT"
+BOARD=bbb                         # Set to bbb or rpi3bplus before continuing.
+case "$BOARD" in
+  bbb|rpi3bplus) ;;
+  *) echo 'Unsupported BOARD' >&2; exit 1 ;;
+esac
+BR_OUT="$RVM_ROOT/.local-artifacts/buildroot-$BOARD-$(date +%Y%m%d-%H%M%S)"
+if [ -e "$BR_OUT" ]; then
+  echo 'Choose a new empty Buildroot output path' >&2
+  exit 1
+fi
+make -C "$BR_SRC" O="$BR_OUT" BR2_EXTERNAL="$RVM_ROOT/br2-external" \
+  BR2_DEFCONFIG="$RVM_ROOT/br2-external/configs/rvm_${BOARD}_defconfig" defconfig || exit 1
+grep -E '^BR2_(TARGET_GENERIC_HOSTNAME|PACKAGE_REMOTE_VIDEO_MONITORING|PACKAGE_GRPC|PACKAGE_GSTREAMER1)=' "$BR_OUT/.config"
+make -C "$BR_SRC" O="$BR_OUT" BR2_EXTERNAL="$RVM_ROOT/br2-external" -j4 || exit 1
+test -s "$BR_OUT/images/sdcard.img" || exit 1
+sha256sum "$BR_OUT/images/sdcard.img"
+printf 'Board=%s\nOutput=%s\n' "$BOARD" "$BR_OUT"
+```
 
-Identify the camera's **Video Capture** node with `v4l2-ctl --list-devices` and `v4l2-ctl -d /dev/videoX --all`, replacing `X` with the confirmed node. A UVC metadata node is not a capture node. Then follow [BBB service configuration](build-and-deployment.md#configure-the-bbb-service): back up `/etc/default/remote-video-monitoring`, set the real source node, specific BBB interface address, Ubuntu IPv4 destination and UDP port, restart the init script, and verify its process, listener and log. The default is loopback control plus local `fakesink`; network video requires an explicit trusted-lab configuration.
+The owner must confirm the BBB upstream genimage selection in the effective configuration before flashing. For either board, inspect the complete image, not only `target/`: a package-only rebuild does not regenerate `sdcard.img`. Verify the target executable and plugin, ARM ELF attributes, linked libraries and runtime-only installation:
 
-## 3. Start the Ubuntu receiver
+```sh
+if [ "$BOARD" = bbb ]; then
+  grep -E '^BR2_ROOTFS_POST_(IMAGE_SCRIPT|SCRIPT_ARGS)=' "$BR_OUT/.config"
+  test -f "$BR_SRC/board/beagleboard/beaglebone/genimage.cfg" || exit 1
+  grep -n 'image sdcard.img' "$BR_SRC/board/beagleboard/beaglebone/genimage.cfg"
+fi
+```
 
-On Ubuntu, use the same UDP port configured as `RVM_MEDIA_PORT` on BBB. Start this before requesting StartStream:
+Review the selected config values and stop if the expected genimage input is not the one Buildroot used.
+
+```sh
+test -x "$BR_OUT/target/usr/bin/camstream-grpc-server"
+test -f "$BR_OUT/target/usr/lib/camstream/backends/libcamstream-camera-backend-v4l2.so"
+test -f "$BR_OUT/target/usr/lib/gstreamer-1.0/libgstcamstreamsrc.so"
+test -L "$BR_OUT/target/usr/lib/libgstcamstreamsrc.so"
+file "$BR_OUT/target/usr/bin/camstream-grpc-server"
+readelf -A "$BR_OUT/target/usr/bin/camstream-grpc-server"
+readelf -d "$BR_OUT/target/usr/bin/camstream-grpc-server" | grep -E 'NEEDED|RPATH|RUNPATH'
+ls -lh "$BR_OUT/images/sdcard.img"
+```
+
+Inspect every `NEEDED` library in the target image and reject host paths in RPATH/RUNPATH. Preserve the RVM Git status, Buildroot commit, `.config`, toolchain identity and image hash as one evidence set. Build and image integrity are not boot evidence.
+
+## Flash and verify the selected board
+
+**Ubuntu, owner-only destructive operation.** Use the exact `BR_OUT` recorded above. Run the image preflight and final write in the **same shell**, retaining `IMAGE`, `IMAGE_SHA` and `SD_DEVICE`; if the shell changes, repeat the entire preflight. Back up the microSD card. Compare `lsblk` before and after insertion; confirm its model, size and **whole-disk** path. Check that neither root, boot nor active swap is on that disk or any parent. Never copy an example block-device name into `dd`.
+
+```sh
+ls -lh "$BR_OUT/images/sdcard.img"
+sha256sum "$BR_OUT/images/sdcard.img"
+lsblk -o NAME,PATH,SIZE,TYPE,TRAN,MODEL,MOUNTPOINTS
+findmnt -no SOURCE /
+findmnt -no SOURCE /boot
+findmnt -no SOURCE /boot/efi
+swapon --show=NAME
+read -r -p 'Confirmed whole microSD disk (absolute /dev/... path): ' SD_DEVICE
+if [ ! -b "$SD_DEVICE" ] || [ "$(lsblk -dn -o TYPE "$SD_DEVICE")" != disk ]; then
+  echo 'Selected device is not a whole disk; stop' >&2
+  exit 1
+fi
+lsblk -o NAME,PATH,SIZE,TYPE,TRAN,MODEL,MOUNTPOINTS "$SD_DEVICE"
+```
+
+**Ubuntu, read-only image preflight.** The current Pi corrected image has a final partition ending at byte 570,425,856 and a matching image length. The available BBB R5-F3 image has a final partition ending at byte 553,648,640 but is only 285,213,184 bytes long; **do not flash that BBB artifact**. Confirm the effective BBB genimage input, regenerate a complete image and repeat this check. The script reads the selected image's partition table, checks card capacity, then compares the actual boot/rootfs partition bytes with their standalone filesystem images. A successful filesystem check on `boot.vfat` or `rootfs.ext2` alone does not prove those bytes are present in `sdcard.img`:
+
+```sh
+IMAGE="$BR_OUT/images/sdcard.img"
+test -s "$IMAGE" || exit 1
+IMAGE_SHA="$(sha256sum "$IMAGE")" || exit 1
+BOOTFS="$BR_OUT/images/boot.vfat"
+case "${BOARD:-}" in
+  bbb) ROOTFS="$BR_OUT/images/rootfs.ext4" ;;
+  rpi3bplus) ROOTFS="$BR_OUT/images/rootfs.ext2" ;;
+  *) echo 'Select the board matching this image; stop' >&2; exit 1 ;;
+esac
+test -s "$BOOTFS" && test -s "$ROOTFS" || exit 1
+ROOTFS_SHA="$(sha256sum "$ROOTFS")" || exit 1
+sfdisk -d "$IMAGE" || exit 1
+python3 - "$IMAGE" "$SD_DEVICE" "$BOOTFS" "$ROOTFS" <<'PY'
+import json
+import os
+import subprocess
+import sys
+
+image, disk, bootfs, rootfs = sys.argv[1:]
+table = json.loads(subprocess.check_output(["sfdisk", "-J", image], text=True))["partitiontable"]
+sector_bytes = table["sectorsize"]
+partitions = table["partitions"]
+if len(partitions) != 2 or sector_bytes <= 0:
+    raise SystemExit("Expected boot and rootfs partition geometry; stop")
+if [int(part["type"], 16) for part in partitions] != [0x0C, 0x83]:
+    raise SystemExit("Unexpected boot/rootfs partition types; stop")
+final_end = max((part["start"] + part["size"]) * sector_bytes for part in partitions)
+image_bytes = os.stat(image).st_size
+disk_bytes = int(subprocess.check_output(["sudo", "blockdev", "--getsize64", disk], text=True))
+print(f"final partition end={final_end}, image={image_bytes}, card={disk_bytes} bytes")
+if image_bytes < final_end or disk_bytes < max(final_end, image_bytes):
+    raise SystemExit("Truncated image or insufficient card capacity; stop")
+with open(image, "rb") as card:
+    for part, source in zip(partitions, (bootfs, rootfs)):
+        offset = part["start"] * sector_bytes
+        length = part["size"] * sector_bytes
+        source_bytes = os.stat(source).st_size
+        if source_bytes > length:
+            raise SystemExit(f"{source}: filesystem image exceeds partition; stop")
+        card.seek(offset)
+        with open(source, "rb") as filesystem:
+            remaining = source_bytes
+            while remaining:
+                block = filesystem.read(min(1024 * 1024, remaining))
+                if not block or card.read(len(block)) != block:
+                    raise SystemExit(f"{source}: final-image partition payload differs; stop")
+                remaining -= len(block)
+        remaining = length - source_bytes
+        while remaining:
+            block = card.read(min(1024 * 1024, remaining))
+            if not block or any(block):
+                raise SystemExit(f"{source}: unexpected nonzero partition padding; stop")
+            remaining -= len(block)
+        print(f"matched {source}: offset={offset}, partition={length}, payload={source_bytes} bytes")
+PY
+test "$?" -eq 0 || exit 1
+fsck.fat -n "$BOOTFS" || exit 1
+HOST_E2FSCK="$BR_OUT/host/sbin/e2fsck"
+test -x "$HOST_E2FSCK" || {
+  echo 'Buildroot host e2fsck missing; verify a compatible checker before continuing' >&2
+  exit 1
+}
+"$HOST_E2FSCK" -V || exit 1
+"$HOST_E2FSCK" -fn "$ROOTFS" || exit 1
+```
+
+The verified Buildroot outputs provide host `e2fsck` 1.47.3. The older Ubuntu 22.04 `e2fsck` 1.46.5 can reject features in the BBB ext4 image; do not call that compatibility failure proof of corruption or change filesystem features to silence it. Stop if a compatible checker is unavailable or reports an error. These checks are read-only, do not repair an image and do not prove that the board can boot it.
+
+**Ubuntu, selected firmware manifest.** After the byte comparison succeeds, the standalone rootfs is verified as the bytes embedded in this `sdcard.img`. Use the Buildroot host `debugfs` in read-only mode to extract the four production binaries from that rootfs. Store their hashes outside the source tree under the selected image hash; do not substitute hashes from a possibly newer `target/` directory. Use a workspace path without spaces for this `debugfs` command:
+
+```sh
+HOST_DEBUGFS="$BR_OUT/host/sbin/debugfs"
+test -x "$HOST_DEBUGFS" || exit 1
+test -n "${RVM_WORKSPACE:-}" || exit 1
+test "$(sha256sum "$IMAGE")" = "$IMAGE_SHA" || exit 1
+test "$(sha256sum "$ROOTFS")" = "$ROOTFS_SHA" || exit 1
+EXTRACT_DIR="$(mktemp -d)" || exit 1
+RUNTIME_MANIFEST="$RVM_WORKSPACE/evidence/${BOARD}-runtime-${IMAGE_SHA%% *}.sha256"
+if [ -e "$RUNTIME_MANIFEST" ] || [ -L "$RUNTIME_MANIFEST" ]; then
+  echo 'Manifest already exists; verify its image hash before reusing it' >&2
+  exit 1
+fi
+mkdir -p "$(dirname "$RUNTIME_MANIFEST")" || exit 1
+for REL in usr/bin/camstream-grpc-server usr/lib/libcamstream-camera-hal.so \
+  usr/lib/camstream/backends/libcamstream-camera-backend-v4l2.so \
+  usr/lib/gstreamer-1.0/libgstcamstreamsrc.so; do
+  mkdir -p "$EXTRACT_DIR/$(dirname "$REL")" || exit 1
+  "$HOST_DEBUGFS" -R "dump /$REL $EXTRACT_DIR/$REL" "$ROOTFS" >/dev/null || exit 1
+  test -s "$EXTRACT_DIR/$REL" || exit 1
+done
+test "$(sha256sum "$IMAGE")" = "$IMAGE_SHA" || exit 1
+test "$(sha256sum "$ROOTFS")" = "$ROOTFS_SHA" || exit 1
+(cd "$EXTRACT_DIR" && sha256sum \
+  usr/bin/camstream-grpc-server usr/lib/libcamstream-camera-hal.so \
+  usr/lib/camstream/backends/libcamstream-camera-backend-v4l2.so \
+  usr/lib/gstreamer-1.0/libgstcamstreamsrc.so) > "$RUNTIME_MANIFEST" || exit 1
+(cd "$EXTRACT_DIR" && sha256sum -c "$RUNTIME_MANIFEST") || exit 1
+printf 'Selected image manifest: %s\n' "$RUNTIME_MANIFEST"
+```
+
+Keep the manifest with the image hash and build record. Its relative paths are intended for checking from `/` on the booted board. Extraction creates temporary copies outside the repository; keep them private or remove them after preserving the manifest.
+
+`/boot` or `/boot/efi` may have no separate mount; inspect the resulting tree anyway. Stop if identity or ancestry is uncertain. Unmount **each mounted partition on that confirmed disk** using its observed full path, then inspect `lsblk` and swap again. Do not continue while a selected-disk filesystem is mounted or swap is active:
+
+```sh
+read -r -p 'Confirmed mounted partition to unmount (absolute /dev/... path): ' PARTITION
+if lsblk -nr -o PATH "$SD_DEVICE" | grep -Fxq -- "$PARTITION"; then
+  sudo umount "$PARTITION" || exit 1
+else
+  echo 'Partition is not under selected disk; stop' >&2
+  exit 1
+fi
+lsblk -o NAME,PATH,SIZE,TYPE,TRAN,MODEL,MOUNTPOINTS "$SD_DEVICE"
+swapon --show=NAME
+```
+
+Repeat the unmount block as needed. After a final visual check, the owner may issue the following guarded write. It **erases all data** on the selected disk:
+
+```sh
+MOUNTS="$(lsblk -nro MOUNTPOINTS "$SD_DEVICE")" || exit 1
+DISK_PATHS="$(lsblk -nr -o PATH "$SD_DEVICE")" || exit 1
+test -n "$DISK_PATHS" || exit 1
+ACTIVE_SWAP="$(swapon --noheadings --raw --show=NAME)" || exit 1
+if [ ! -b "$SD_DEVICE" ] || [ "$(lsblk -dn -o TYPE "$SD_DEVICE")" != disk ] || \
+   printf '%s\n' "$MOUNTS" | grep -q '[^[:space:]]'; then
+  echo 'Disk identity or mount state failed recheck; stop' >&2
+  exit 1
+fi
+for SWAP in $ACTIVE_SWAP; do
+  if printf '%s\n' "$DISK_PATHS" | grep -Fxq -- "$SWAP"; then
+    echo 'Active swap is on the selected disk; stop' >&2
+    exit 1
+  fi
+done
+test "$(sha256sum "$IMAGE")" = "$IMAGE_SHA" || exit 1
+read -r -p "Type ERASE $SD_DEVICE to write the image: " CONFIRM
+if [ "$CONFIRM" = "ERASE $SD_DEVICE" ]; then
+  sudo dd if="$IMAGE" of="$SD_DEVICE" bs=4M status=progress conv=fsync || exit 1
+  sync || exit 1
+  sudo cmp -n "$(stat -c %s "$IMAGE")" "$IMAGE" "$SD_DEVICE" || {
+    echo 'Read-back differs from image; do not boot this card' >&2
+    exit 1
+  }
+  lsblk -o NAME,PATH,SIZE,TYPE,TRAN,MODEL,MOUNTPOINTS "$SD_DEVICE"
+else
+  echo 'Cancelled'
+  exit 1
+fi
+```
+
+**Selected board, local console.** Boot from the prepared card and confirm the running root filesystem and server. For BBB microSD boot, power off, insert the card and follow the [board BOOT-switch procedure](https://docs.beagleboard.org/boards/beaglebone/black/ch05.html#boot-modes); do not run an eMMC flasher. For Pi, insert the card and use the normal Pi 3 B+ power-on procedure. A populated Ubuntu `target/` directory proves nothing about the booted board.
+
+```sh
+cat /etc/os-release
+cat /proc/cmdline
+mount | grep ' / '
+tr -d '\000' < /proc/device-tree/model
+printf '\n'
+uname -r
+test -x /usr/bin/camstream-grpc-server
+test -x /etc/init.d/S90remote-video-monitoring
+hostname
+```
+
+Compare the reported board model, kernel version, boot partition and mounted root with the selected firmware's BSP, kernel and image record; `hostname` alone is insufficient. The owner must provide the **matching** `RUNTIME_MANIFEST` generated above to the board by an approved manual transfer. From the board's `/` directory, check all four installed binaries against it:
+
+```sh
+RUNTIME_MANIFEST=/path/to/owner-provided/rvm-runtime.sha256  # Replace with the matching image manifest.
+test -f "$RUNTIME_MANIFEST" || exit 1
+cd / || exit 1
+sha256sum -c "$RUNTIME_MANIFEST" || exit 1
+```
+
+Require four `OK` results. A mismatched binary or missing manifest blocks firmware-identity acceptance; a matching set does not by itself prove camera or network operation.
+
+## Provision private network and camera
+
+**Selected board, local console.** Ethernet may obtain DHCP by the defconfig; Wi-Fi needs local credentials. The overlays install `/etc/wpa_supplicant.conf.example`. Copy it locally, restrict the new file's permissions, and replace placeholders with real lab values without publishing or logging them. On Pi, the image intentionally has no usable Wi-Fi credentials and the Wi-Fi init script skips startup until they are supplied. Restart Wi-Fi only after local provisioning and verify the resulting interface address:
+
+```sh
+test -f /etc/wpa_supplicant.conf.example || exit 1
+if [ -L /etc/wpa_supplicant.conf ]; then
+  echo 'Unexpected Wi-Fi configuration symlink; stop' >&2
+  exit 1
+fi
+if [ ! -e /etc/wpa_supplicant.conf ]; then
+  umask 077
+  cp /etc/wpa_supplicant.conf.example /etc/wpa_supplicant.conf || exit 1
+fi
+chmod 600 /etc/wpa_supplicant.conf || exit 1
+vi /etc/wpa_supplicant.conf || exit 1
+chmod 600 /etc/wpa_supplicant.conf || exit 1
+/etc/init.d/S40wifi restart || exit 1
+wpa_cli -i wlan0 status | grep '^wpa_state=COMPLETED$' || exit 1
+ip -4 -o addr show dev wlan0 | grep ' inet ' || exit 1
+ip -4 route show dev wlan0
+```
+
+Identify the camera's **Video Capture** node, not a UVC metadata node. Substitute its observed path for `/dev/videoX`; do not run a competing diagnostic capture while the RVM session owns the device.
+
+```sh
+v4l2-ctl --list-devices || exit 1
+v4l2-ctl -d /dev/videoX --all || exit 1
+v4l2-ctl -d /dev/videoX --list-formats-ext || exit 1
+```
+
+## Configure the board service
+
+**Selected board, trusted lab only.** The init script reads `/etc/default/remote-video-monitoring`; its default is loopback control and local `fakesink`. Determine the board's actual interface IPv4 and Ubuntu receiver IPv4. Back up the config and first use local mode to prove board-side capture without a receiver. The addresses below are documentation placeholders, not deployable values. Use a specific board interface address rather than `0.0.0.0`.
+
+```sh
+ip -4 -o addr show
+cp -p /etc/default/remote-video-monitoring /etc/default/remote-video-monitoring.bak || exit 1
+vi /etc/default/remote-video-monitoring || exit 1
+```
+
+Set `RVM_SOURCE` to the verified capture node, `RVM_LISTEN` to `<board-interface-IPv4>:50051`, `RVM_ALLOW_INSECURE_LAN=1` and `RVM_MEDIA_MODE=local`. Keep `RVM_ENABLED=1`. Plaintext gRPC is only suitable for the explicitly trusted lab; no authentication or TLS is implemented. Then:
+
+```sh
+grep '^RVM_' /etc/default/remote-video-monitoring || exit 1
+/etc/init.d/S90remote-video-monitoring restart || exit 1
+ps | grep '[c]amstream-grpc-server' || exit 1
+netstat -lnt | grep ':50051' || exit 1
+cat /var/log/remote-video-monitoring.log
+gst-inspect-1.0 camstreamsrc || exit 1
+```
+
+The `netstat` local-address column must show the configured board interface address. Factory discovery and a running process do not prove camera streaming. If `RVM_SOURCE` or an address changes, restart the service and verify again.
+
+**Ubuntu, local capture check.** Set the same real board IPv4 and use a mode returned by `capabilities`. This previously reported C270 example uses YUYV 640×480 at 15/1. `status` while Streaming must show a positive `local_pipeline_frames` count from `fakesink`; this is board-side processing, not decoded network video.
+
+```sh
+RVM_ROOT="${RVM_WORKSPACE:-$HOME/rvm-workspace}/remote-video-monitoring"
+CLIENT="$RVM_ROOT/.local-artifacts/host/apps/grpc-control/camstream-grpc-client"
+BOARD_ADDR=192.0.2.10:50051  # Replace with the actual board IPv4 and port.
+"$CLIENT" --server "$BOARD_ADDR" capabilities || exit 1
+"$CLIENT" --server "$BOARD_ADDR" configure 640 480 15 1 || {
+  "$CLIENT" --server "$BOARD_ADDR" status; exit 1;
+}
+"$CLIENT" --server "$BOARD_ADDR" start || {
+  "$CLIENT" --server "$BOARD_ADDR" status; exit 1;
+}
+sleep 3
+"$CLIENT" --server "$BOARD_ADDR" status || exit 1
+"$CLIENT" --server "$BOARD_ADDR" stop || {
+  "$CLIENT" --server "$BOARD_ADDR" status; exit 1;
+}
+LOCAL_STOP_STATUS="$("$CLIENT" --server "$BOARD_ADDR" status)" || exit 1
+printf '%s\n' "$LOCAL_STOP_STATUS"
+printf '%s\n' "$LOCAL_STOP_STATUS" | grep -q ' state=CAMERA_STATE_IDLE ' || {
+  echo 'Local session is not Idle; stop before switching mode' >&2
+  exit 1
+}
+```
+
+**Selected board.** Only after local Stop returns Idle, edit the service config again: set `RVM_MEDIA_MODE=rtp-jpeg`, `RVM_MEDIA_HOST` to the Ubuntu machine's current numeric IPv4 and `RVM_MEDIA_PORT=5004`. Restart so the server selects the network pipeline, then verify the listener and required factories:
+
+```sh
+vi /etc/default/remote-video-monitoring || exit 1
+grep '^RVM_' /etc/default/remote-video-monitoring || exit 1
+/etc/init.d/S90remote-video-monitoring restart || exit 1
+netstat -lnt | grep ':50051' || exit 1
+gst-inspect-1.0 jpegenc || exit 1
+gst-inspect-1.0 rtpjpegpay || exit 1
+gst-inspect-1.0 udpsink || exit 1
+cat /var/log/remote-video-monitoring.log
+```
+
+## Receive video on Ubuntu
+
+**Ubuntu.** Start exactly one receiver on the configured UDP port before requesting Start. This pipeline displays video and `-v` prints negotiated caps:
 
 ```sh
 gst-launch-1.0 -v udpsrc port=5004 \
@@ -89,37 +431,43 @@ gst-launch-1.0 -v udpsrc port=5004 \
   ! rtpjpegdepay ! jpegdec ! videoconvert ! autovideosink
 ```
 
-`-v` prints negotiated caps. A visible image and decoder activity are receiver observations; a successful BBB Start is only a sender observation. For a numeric decoded-frame check, stop `gst-launch-1.0` so only one process owns UDP port 5004, then run the host test receiver immediately before **each** Start:
+For a numeric **decoded receiver** count, stop `gst-launch-1.0` so the port is free and run the test receiver immediately before each Start. It exists only in a host build with `BUILD_TESTING=ON`:
 
 ```sh
-.local-artifacts/host/tests/m7/camstream-m7-network-test --receive 5004 15
+"$RVM_ROOT/.local-artifacts/host/tests/m7/camstream-m7-network-test" --receive 5004 15
 ```
 
-It reports decoded frames, interval, dimensions and first/last PTS. It is available only with `BUILD_TESTING=ON`. Repeat for the second cycle; do not infer decoded FPS from BBB counters.
+Record its decoded count, observation interval, dimensions and first/last PTS; repeat for cycle two. The board's `local_pipeline_frames` is measured before RTP packetization and cannot substitute for this result.
 
 ## Control two sessions from Ubuntu
 
-In another terminal at the repository root, replace the example BBB address with the exact interface address configured in `RVM_LISTEN`:
+**Ubuntu, another terminal.** Replace the address with the board interface selected in `RVM_LISTEN`. The client queries current generation before each mutation. Use a camera mode actually returned by `capabilities`; 640×480 YUYV at 15/1 is the previously reported C270 example, not a guarantee for another camera.
 
 ```sh
-CLIENT=.local-artifacts/host/apps/grpc-control/camstream-grpc-client
-BBB_ADDR=192.0.2.10:50051  # Documentation address; replace it.
-"$CLIENT" --server "$BBB_ADDR" list
-"$CLIENT" --server "$BBB_ADDR" capabilities
-"$CLIENT" --server "$BBB_ADDR" configure 640 480 15 1
-"$CLIENT" --server "$BBB_ADDR" start
+RVM_ROOT="${RVM_WORKSPACE:-$HOME/rvm-workspace}/remote-video-monitoring"
+CLIENT="$RVM_ROOT/.local-artifacts/host/apps/grpc-control/camstream-grpc-client"
+BOARD_ADDR=192.0.2.10:50051  # Replace with the actual board IPv4 and port.
+"$CLIENT" --server "$BOARD_ADDR" list || exit 1
+"$CLIENT" --server "$BOARD_ADDR" capabilities || exit 1
+run_mutation()
+{
+  "$CLIENT" --server "$BOARD_ADDR" "$@" && return 0
+  echo 'RPC failed; reconcile authoritative state before any retry:' >&2
+  "$CLIENT" --server "$BOARD_ADDR" status || true
+  return 1
+}
+run_mutation configure 640 480 15 1 || exit 1
+run_mutation start || exit 1
 sleep 10
-"$CLIENT" --server "$BBB_ADDR" status
-"$CLIENT" --server "$BBB_ADDR" stop
-"$CLIENT" --server "$BBB_ADDR" status
-"$CLIENT" --server "$BBB_ADDR" configure 640 480 15 1
-"$CLIENT" --server "$BBB_ADDR" start
+"$CLIENT" --server "$BOARD_ADDR" status || exit 1
+run_mutation stop || exit 1
+"$CLIENT" --server "$BOARD_ADDR" status || exit 1
+run_mutation configure 640 480 15 1 || exit 1
+run_mutation start || exit 1
 sleep 10
-"$CLIENT" --server "$BBB_ADDR" status
-"$CLIENT" --server "$BBB_ADDR" stop
-"$CLIENT" --server "$BBB_ADDR" status
+"$CLIENT" --server "$BOARD_ADDR" status || exit 1
+run_mutation stop || exit 1
+"$CLIENT" --server "$BOARD_ADDR" status || exit 1
 ```
 
-The client obtains the current generation before each mutation. `list` reports the logical `camera0` mapping; `capabilities` actually queries the backend. Confirm Configured after Configure, Streaming after Start and Idle after each Stop. During each approximate ten-second observation, check Ubuntu caps/video or decoded frames separately. BBB `local_pipeline_frames` is counted before RTP transmission and cannot measure receiver FPS. If a mutating RPC times out, query Status before retrying because the operation may have committed.
-
-If the service or receiver fails, follow [troubleshooting](troubleshooting.md) in hardware-to-client order. For deeper verification, see the [M7 evidence record](verification/m7-verification-report.md); it distinguishes owner-reported checks from unmeasured stability and performance.
+Observe caps/video or decoded counts separately during both approximate ten-second cycles. Expect Configured after Configure, Streaming after Start and Idle after a successful Stop. A timed-out mutation may still have committed; query Status before retrying. Use [troubleshooting](troubleshooting.md) for the first failed boundary and [verification](verification.md) to record revision-specific evidence.

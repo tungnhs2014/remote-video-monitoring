@@ -20,7 +20,7 @@ fields rather than reusing a tag. The generated C++ is build output, not handwri
   Width, height and rational FPS numerator/denominator must be nonzero and bounded before conversion. `requested`
   is the accepted client request; `active` is the driver-confirmed HAL result after Configure. Neither is delivered
   frame rate. `local_pipeline_frames` counts fakesink handoffs in local mode and JPEG frames observed at the encoder
-  output before RTP packetization in M7 network mode. Neither count measures UDP receipt or remote playback.
+  output before RTP packetization in network mode. Neither count measures UDP receipt or remote playback.
 - `generation` begins at zero for each server process and increments whenever the authoritative service changes
   session state. It does not identify a process across restarts. Every mutating RPC supplies `expected_generation`;
   the service checks it under the same lock as the operation. A stale value returns `FAILED_PRECONDITION` without
@@ -38,15 +38,15 @@ fields rather than reusing a tag. The generated C++ is build output, not handwri
 - One synchronous gRPC adapter borrows one long-lived CameraService. Server shutdown first stops accepting RPCs and
   drains handlers, then calls service Stop, then destroys the service. No RPC handler opens HAL or V4L2 directly.
 - Default listener is `127.0.0.1:50051` with plaintext transport. Binding a non-loopback address requires an
-  explicit `--allow-insecure-lan` option and is intended only for an isolated/trusted lab network. M6 has no
+  explicit `--allow-insecure-lan` option and is intended only for an isolated/trusted lab network. The current server has no
   authentication or TLS policy for untrusted networks; such deployment requires a separate approved design.
-- M7 adds an operator-selected server media mode. The default is `local`; `--media-mode rtp-jpeg` requires a numeric
+- The server has an operator-selected media mode. The default is `local`; `--media-mode rtp-jpeg` requires a numeric
   IPv4 `--media-host` and nonzero `--media-port`. The operator selects a unicast receiver address. The RPC client cannot
   change this destination. `StartStream`
   confirms only the local pipeline state; UDP provides no receiver acknowledgement. The protobuf contract is unchanged.
-- Application RPC logs use C++ `steady_clock` milliseconds (`mono_ms`) for approximate correlation with uptime-based
-  kernel logs; confirm the target library's clock mapping before exact timestamp comparisons. A successful RPC
-  confirms a control-plane operation, not remote video playback.
+- Shared Common Logger records use `CLOCK_MONOTONIC` milliseconds in `mono_ms`; clock or conversion failure prints
+  `mono_ms=unavailable`. The adapter measures RPC elapsed time separately with C++ `steady_clock` and logs
+  `duration_ms`. Neither field proves cross-machine clock alignment or remote video playback.
 
 ## Error policy
 
@@ -55,5 +55,6 @@ state/generation conflicts return `FAILED_PRECONDITION`; unavailable device/back
 internal errors return `INTERNAL`. A deadline after commit may be reported by gRPC to the client while GetStatus still
 shows the committed state. Detailed backend paths stay in local logs; RPC errors use bounded, operation-level text.
 
-Current M7 evidence and owner operations are in the [verification report](../../docs/verification/m7-verification-report.md)
-and [build and deployment guide](../../docs/build-and-deployment.md). The historical M6 report remains local.
+Current verification boundaries and owner operations are in the [verification strategy](../../docs/verification.md)
+and [getting-started guide](../../docs/getting-started.md). Earlier lab evidence is summarized in
+[historical verification](../../docs/verification.md#historical-m7-lab-evidence).

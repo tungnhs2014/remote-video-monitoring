@@ -39,12 +39,13 @@
 /.local-reference/
 /SOURCE_EVIDENCE.md
 /docs/*
+!/docs/architecture.md
+!/docs/camera-subsystem.md
+!/docs/media-subsystem.md
+!/docs/control-subsystem.md
+!/docs/platform-integration.md
 !/docs/getting-started.md
-!/docs/system-architecture.md
-!/docs/component-design.md
-!/docs/runtime-lifecycle.md
-!/docs/applied-embedded-linux.md
-!/docs/build-and-deployment.md
+!/docs/verification.md
 !/docs/troubleshooting.md
 !/docs/architecture/
 /docs/architecture/*
@@ -52,6 +53,3 @@
 !/docs/engineering/
 /docs/engineering/*
 !/docs/engineering/project-conventions.md
-!/docs/verification/
-/docs/verification/*
-!/docs/verification/m7-verification-report.md

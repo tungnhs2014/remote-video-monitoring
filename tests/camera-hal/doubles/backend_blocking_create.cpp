@@ -39,8 +39,9 @@ extern "C"
         *instance = reinterpret_cast<camstream_camera_instance*>(camera);
         try
         {
-            return camstream_test_blocking_backend_enter_and_wait() != 0 ? CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR
-                                                                         : CAMSTREAM_CAMERA_STATUS_OK;
+            return camstream_test_blocking_backend_enter_and_wait() != 0
+                           ? CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR
+                           : CAMSTREAM_CAMERA_STATUS_OK;
         }
         catch (...)
         {
@@ -54,7 +55,8 @@ extern "C"
         camstream_test_blocking_backend_destroyed();
     }
 
-    static camstream_camera_status_t blocking_open(camstream_camera_instance* instance, const char* source_identifier)
+    static camstream_camera_status_t blocking_open(
+            camstream_camera_instance* instance, const char* source_identifier)
     {
         static_cast<void>(instance);
         static_cast<void>(source_identifier);
@@ -76,7 +78,8 @@ extern "C"
     }
 
     static camstream_camera_status_t blocking_get_stream_configuration(
-            camstream_camera_instance* instance, std::uint32_t index, camstream_camera_stream_config_v1* configuration)
+            camstream_camera_instance* instance, std::uint32_t index,
+            camstream_camera_stream_config_v1* configuration)
     {
         static_cast<void>(instance);
         static_cast<void>(index);
@@ -85,7 +88,8 @@ extern "C"
     }
 
     static camstream_camera_status_t blocking_configure(camstream_camera_instance* instance,
-            const camstream_camera_stream_config_v1* requested, camstream_camera_stream_config_v1* active)
+            const camstream_camera_stream_config_v1* requested,
+            camstream_camera_stream_config_v1* active)
     {
         static_cast<void>(instance);
         static_cast<void>(requested);
@@ -99,7 +103,8 @@ extern "C"
         return unsupported_operation();
     }
 
-    static camstream_camera_status_t blocking_wait_frame(camstream_camera_instance* instance, std::uint32_t timeout_ms)
+    static camstream_camera_status_t blocking_wait_frame(
+            camstream_camera_instance* instance, std::uint32_t timeout_ms)
     {
         static_cast<void>(instance);
         static_cast<void>(timeout_ms);
@@ -136,7 +141,8 @@ extern "C"
         {
             return CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT;
         }
-        const int result = std::snprintf(buffer, buffer_size, "%s", "blocking create test backend failure");
+        const int result =
+                std::snprintf(buffer, buffer_size, "%s", "blocking create test backend failure");
         return result < 0 ? CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR : CAMSTREAM_CAMERA_STATUS_OK;
     }
 
@@ -152,9 +158,10 @@ __attribute__((constructor)) static void register_blocking_backend() noexcept
     {
         return;
     }
-    *binding->control_funcs = {sizeof(camstream_camera_ops_v2), blocking_create, blocking_destroy, blocking_open,
-            blocking_close, blocking_get_capabilities, blocking_get_stream_configuration, blocking_configure,
-            blocking_start, blocking_wait_frame, blocking_acquire_frame, blocking_release_frame, blocking_stop,
+    *binding->control_funcs = {sizeof(camstream_camera_ops_v2), blocking_create, blocking_destroy,
+            blocking_open, blocking_close, blocking_get_capabilities,
+            blocking_get_stream_configuration, blocking_configure, blocking_start,
+            blocking_wait_frame, blocking_acquire_frame, blocking_release_frame, blocking_stop,
             blocking_get_last_error, {}};
     binding->backend_name = kBackendName;
     binding->struct_size = sizeof(*binding);

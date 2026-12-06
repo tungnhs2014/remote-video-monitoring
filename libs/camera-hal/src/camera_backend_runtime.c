@@ -113,7 +113,8 @@ static void set_error_locked(const char* text)
     }
 }
 
-static void set_error_parts_locked(const char* first, const char* second, const char* third, const char* fourth)
+static void set_error_parts_locked(
+        const char* first, const char* second, const char* third, const char* fourth)
 {
     const char* parts[] = {first, second, third, fourth};
     size_t total = 0U;
@@ -169,14 +170,24 @@ static void reset_loaded_locked(void)
 
 static bool callbacks_complete(const camstream_camera_ops_v2* operations)
 {
-    return operations->camera_create != NULL && operations->camera_destroy != NULL && operations->camera_open != NULL &&
-           operations->camera_close != NULL && operations->camera_get_capabilities != NULL &&
-           operations->camera_get_stream_configuration != NULL && operations->camera_configure != NULL &&
-           operations->camera_start != NULL && operations->camera_wait_frame != NULL && operations->camera_acquire_frame != NULL &&
-           operations->camera_release_frame != NULL && operations->camera_stop != NULL && operations->camera_get_last_error != NULL;
+    if (operations->camera_create == NULL || operations->camera_destroy == NULL ||
+            operations->camera_open == NULL || operations->camera_close == NULL)
+    {
+        return false;
+    }
+    if (operations->camera_get_capabilities == NULL ||
+            operations->camera_get_stream_configuration == NULL ||
+            operations->camera_configure == NULL)
+    {
+        return false;
+    }
+    return operations->camera_start != NULL && operations->camera_wait_frame != NULL &&
+           operations->camera_acquire_frame != NULL && operations->camera_release_frame != NULL &&
+           operations->camera_stop != NULL && operations->camera_get_last_error != NULL;
 }
 
-static camstream_camera_status_t validate_binding(const camstream_camera_binding_v2* binding, const char** error)
+static camstream_camera_status_t validate_binding(
+        const camstream_camera_binding_v2* binding, const char** error)
 {
     if (binding->abi_version != CAMSTREAM_CAMERA_BACKEND_ABI_VERSION_V2)
     {
@@ -254,7 +265,8 @@ static bool finish_failed_load(void* handle, const char* error)
     const char* close_error = result == 0 ? NULL : dlerror();
     if (result != 0)
     {
-        CAM_LOGE("failed to close rejected backend module: %s", close_error != NULL ? close_error : "unknown error");
+        CAM_LOGE("failed to close rejected backend module: %s",
+                close_error != NULL ? close_error : "unknown error");
     }
     runtime_lock();
     if (result == 0)
@@ -270,7 +282,9 @@ static bool finish_failed_load(void* handle, const char* error)
         runtime.registration_status = CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR;
         runtime.registration_attempted = false;
         runtime.state = RUNTIME_FAULTED;
-        set_error_parts_locked(error, "; cleanup dlclose failed: ", close_error != NULL ? close_error : "unknown error", "");
+        set_error_parts_locked(error,
+                "; cleanup dlclose failed: ", close_error != NULL ? close_error : "unknown error",
+                "");
     }
     runtime_notify();
     runtime_unlock();
@@ -349,7 +363,8 @@ camstream_camera_status_t camstream_runtime_load_backend(const char* backend_pat
     if (handle == NULL)
     {
         const char* loader_error = dlerror();
-        CAM_LOGE("dlopen failed for backend '%s': %s", backend_path, loader_error != NULL ? loader_error : "unknown error");
+        CAM_LOGE("dlopen failed for backend '%s': %s", backend_path,
+                loader_error != NULL ? loader_error : "unknown error");
         finish_failed_load(NULL, loader_error != NULL ? loader_error : "dlopen failed");
         return CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR;
     }
@@ -395,9 +410,11 @@ camstream_camera_status_t camstream_runtime_load_backend(const char* backend_pat
         }
     }
 
-    char* error_copy = duplicate_text(runtime.last_error != NULL ? runtime.last_error : "backend registration failed");
+    char* error_copy = duplicate_text(
+            runtime.last_error != NULL ? runtime.last_error : "backend registration failed");
     runtime_unlock();
-    if (!finish_failed_load(handle, error_copy != NULL ? error_copy : "backend registration failed"))
+    if (!finish_failed_load(
+                handle, error_copy != NULL ? error_copy : "backend registration failed"))
     {
         status = CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR;
     }
@@ -432,7 +449,8 @@ camstream_camera_status_t camstream_runtime_unload_backend(void)
     }
     if (runtime.live_instance_count != 0U || runtime.create_reservation_count != 0U)
     {
-        set_error_locked("camera backend cannot unload while HAL instances or creates remain active");
+        set_error_locked(
+                "camera backend cannot unload while HAL instances or creates remain active");
         runtime_unlock();
         return CAMSTREAM_CAMERA_STATUS_INVALID_STATE;
     }
@@ -459,7 +477,8 @@ camstream_camera_status_t camstream_runtime_unload_backend(void)
     const char* close_error = result == 0 ? NULL : dlerror();
     if (result != 0)
     {
-        CAM_LOGE("failed to unload backend module: %s", close_error != NULL ? close_error : "unknown error");
+        CAM_LOGE("failed to unload backend module: %s",
+                close_error != NULL ? close_error : "unknown error");
     }
     runtime_lock();
     if (result == 0)
@@ -475,8 +494,8 @@ camstream_camera_status_t camstream_runtime_unload_backend(void)
         runtime.registration_status = CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR;
         runtime.registration_attempted = false;
         runtime.state = RUNTIME_FAULTED;
-        set_error_parts_locked(
-                "dlclose failed for camera backend '", runtime.backend_path, "': ", close_error != NULL ? close_error : "unknown error");
+        set_error_parts_locked("dlclose failed for camera backend '", runtime.backend_path,
+                "': ", close_error != NULL ? close_error : "unknown error");
     }
     runtime_notify();
     runtime_unlock();
@@ -510,7 +529,8 @@ void camstream_runtime_set_error(const char* error)
     runtime_unlock();
 }
 
-camstream_camera_status_t camstream_runtime_reserve_create(const camstream_camera_binding_v2** binding)
+camstream_camera_status_t camstream_runtime_reserve_create(
+        const camstream_camera_binding_v2** binding)
 {
     if (binding == NULL)
     {
@@ -519,8 +539,8 @@ camstream_camera_status_t camstream_runtime_reserve_create(const camstream_camer
     *binding = NULL;
     runtime_lock();
     camstream_camera_status_t status = CAMSTREAM_CAMERA_STATUS_OK;
-    if (runtime.state != RUNTIME_LOADED || runtime.client_count == 0U || runtime.module_handle == NULL ||
-            runtime.active.control_funcs != &runtime.active_ops)
+    if (runtime.state != RUNTIME_LOADED || runtime.client_count == 0U ||
+            runtime.module_handle == NULL || runtime.active.control_funcs != &runtime.active_ops)
     {
         status = CAMSTREAM_CAMERA_STATUS_INVALID_STATE;
     }
@@ -541,8 +561,9 @@ camstream_camera_status_t camstream_runtime_commit_create(void)
 {
     runtime_lock();
     camstream_camera_status_t status = CAMSTREAM_CAMERA_STATUS_OK;
-    if (runtime.state != RUNTIME_LOADED || runtime.client_count == 0U || runtime.module_handle == NULL ||
-            runtime.active.control_funcs != &runtime.active_ops || runtime.create_reservation_count == 0U)
+    if (runtime.state != RUNTIME_LOADED || runtime.client_count == 0U ||
+            runtime.module_handle == NULL || runtime.active.control_funcs != &runtime.active_ops ||
+            runtime.create_reservation_count == 0U)
     {
         status = CAMSTREAM_CAMERA_STATUS_INVALID_STATE;
     }
@@ -563,8 +584,9 @@ camstream_camera_status_t camstream_runtime_cancel_create(void)
 {
     runtime_lock();
     camstream_camera_status_t status = CAMSTREAM_CAMERA_STATUS_OK;
-    if (runtime.state != RUNTIME_LOADED || runtime.client_count == 0U || runtime.module_handle == NULL ||
-            runtime.active.control_funcs != &runtime.active_ops || runtime.create_reservation_count == 0U)
+    if (runtime.state != RUNTIME_LOADED || runtime.client_count == 0U ||
+            runtime.module_handle == NULL || runtime.active.control_funcs != &runtime.active_ops ||
+            runtime.create_reservation_count == 0U)
     {
         status = CAMSTREAM_CAMERA_STATUS_INVALID_STATE;
     }
@@ -600,7 +622,8 @@ camstream_camera_status_t camstream_camera_hal_get_binding_slot_v2(
         runtime_unlock();
         return CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR;
     }
-    if (runtime.state != RUNTIME_LOADING || !pthread_equal(runtime.transition_thread, pthread_self()))
+    if (runtime.state != RUNTIME_LOADING ||
+            !pthread_equal(runtime.transition_thread, pthread_self()))
     {
         runtime_unlock();
         return CAMSTREAM_CAMERA_STATUS_INVALID_STATE;

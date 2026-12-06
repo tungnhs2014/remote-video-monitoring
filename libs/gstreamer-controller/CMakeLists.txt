@@ -9,6 +9,6 @@ TARGET_LINK_LIBRARIES(camstream-gstreamer-controller PUBLIC
     PRIVATE camstream::common-log)
 
 IF(BUILD_TESTING)
-    TARGET_COMPILE_DEFINITIONS(camstream-gstreamer-controller PUBLIC CAMSTREAM_M5_TESTING)
-    TARGET_COMPILE_DEFINITIONS(camstream-gstreamer-controller PUBLIC CAMSTREAM_M7_TESTING)
+    TARGET_COMPILE_DEFINITIONS(camstream-gstreamer-controller PUBLIC CAMSTREAM_CONTROLLER_TESTING)
+    TARGET_COMPILE_DEFINITIONS(camstream-gstreamer-controller PUBLIC CAMSTREAM_PIPELINE_TESTING)
 ENDIF()

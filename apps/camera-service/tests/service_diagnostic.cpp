@@ -34,8 +34,10 @@ int main(int argc, char* argv[])
 {
     if (argc != 10)
     {
-        std::fprintf(
-                stderr, "usage: %s BACKEND_SO PLUGIN_SO SOURCE WIDTH HEIGHT FPS_NUM FPS_DEN FRAMES CYCLES\n", argv[0]);
+        std::fprintf(stderr,
+                "usage: %s BACKEND_SO PLUGIN_SO SOURCE WIDTH HEIGHT FPS_NUM FPS_DEN FRAMES "
+                "CYCLES\n",
+                argv[0]);
         return 2;
     }
     std::uint32_t width = 0U;
@@ -44,10 +46,11 @@ int main(int argc, char* argv[])
     std::uint32_t fps_den = 0U;
     std::uint32_t frames = 0U;
     std::uint32_t cycles = 0U;
-    if (std::strlen(argv[3]) >= CAMSTREAM_CAMERA_MAX_SOURCE_ID_SIZE || !parse_positive(argv[4], width) ||
-            !parse_positive(argv[5], height) || !parse_positive(argv[6], fps_num) ||
-            !parse_positive(argv[7], fps_den) || !parse_positive(argv[8], frames) || !parse_positive(argv[9], cycles) ||
-            cycles > 5U || frames > 300U)
+    if (std::strlen(argv[3]) >= CAMSTREAM_CAMERA_MAX_SOURCE_ID_SIZE ||
+            !parse_positive(argv[4], width) || !parse_positive(argv[5], height) ||
+            !parse_positive(argv[6], fps_num) || !parse_positive(argv[7], fps_den) ||
+            !parse_positive(argv[8], frames) || !parse_positive(argv[9], cycles) || cycles > 5U ||
+            frames > 300U)
     {
         std::fprintf(stderr, "invalid source or mode arguments\n");
         return 2;
@@ -69,12 +72,14 @@ int main(int argc, char* argv[])
         const auto configured = service.configure(argv[1], argv[2], request);
         if (!configured.success)
         {
-            std::fprintf(stderr, "Configure cycle=%u failed: %s\n", cycle, configured.detail.c_str());
+            std::fprintf(
+                    stderr, "Configure cycle=%u failed: %s\n", cycle, configured.detail.c_str());
             return 1;
         }
         const auto active = service.status().active;
-        std::printf("ACTIVE cycle=%u source=%s width=%u height=%u fps=%u/%u\n", cycle, active.source_identifier,
-                active.width, active.height, active.frame_rate_numerator, active.frame_rate_denominator);
+        std::printf("ACTIVE cycle=%u source=%s width=%u height=%u fps=%u/%u\n", cycle,
+                active.source_identifier, active.width, active.height, active.frame_rate_numerator,
+                active.frame_rate_denominator);
         const auto started = service.start();
         if (!started.success)
         {
@@ -86,7 +91,8 @@ int main(int argc, char* argv[])
         do
         {
             observed = service.status();
-            if (observed.state == camstream::CameraServiceState::Faulted || observed.frames >= frames)
+            if (observed.state == camstream::CameraServiceState::Faulted ||
+                    observed.frames >= frames)
             {
                 break;
             }
@@ -95,11 +101,13 @@ int main(int argc, char* argv[])
 
         const auto stopped = service.stop();
         std::printf("SUMMARY cycle=%u frames=%llu requested=%u stop=%s\n", cycle,
-                static_cast<unsigned long long>(observed.frames), frames, stopped.success ? "PASS" : "FAIL");
-        if (observed.state == camstream::CameraServiceState::Faulted || observed.frames < frames || !stopped.success)
+                static_cast<unsigned long long>(observed.frames), frames,
+                stopped.success ? "PASS" : "FAIL");
+        if (observed.state == camstream::CameraServiceState::Faulted || observed.frames < frames ||
+                !stopped.success)
         {
-            std::fprintf(
-                    stderr, "Session cycle=%u failed: %s %s\n", cycle, observed.detail.c_str(), stopped.detail.c_str());
+            std::fprintf(stderr, "Session cycle=%u failed: %s %s\n", cycle, observed.detail.c_str(),
+                    stopped.detail.c_str());
             return 1;
         }
     }

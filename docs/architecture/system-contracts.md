@@ -4,22 +4,15 @@
 
 **Platform:** Shared userspace on BeagleBone Black and Raspberry Pi 3 Model B+.
 
-**Current authority:** §§3–5 define protected architecture, ABI, ownership, token and lifecycle contracts; §§1–2 provide orientation. CameraService/session owns the HAL instance and backend module client reference; GStreamerController owns pipeline state, bus and coordinated teardown; `camstreamsrc` borrows HAL access. See the [system architecture](../architecture.md) and [verification strategy](../verification.md). Historical decision provenance remains in Git history and private local evidence.
+**Authority:** §§2–5 define protected capture, ABI, ownership, token and lifecycle contracts. CameraService/session owns the HAL instance and backend module client reference; GStreamerController owns pipeline state, bus and coordinated teardown; `camstreamsrc` borrows HAL access. The [architecture guide](../architecture.md) explains the system; [verification](../verification.md) records evidence. Historical decisions remain in Git history and private local evidence.
 
-## 1. Product purpose
+## 1. Scope
 
-The board captures a USB camera in a lab or equipment area, sends video to an Ubuntu receiver on the same LAN and accepts remote control. An operator can query the configured camera and its modes, request format/resolution/frame interval, start and stop streaming through gRPC, view video in a GStreamer receiver and inspect status/errors. A camera mapping is not proof of physical presence; the [gRPC contract](../../apps/grpc-control/README.md) defines discovery precisely.
-
-The current scope is one webcam and one active stream per board. AI, recording, a browser dashboard, PTZ, cloud service and an Internet-facing endpoint require separate decisions.
+The current contract covers one camera session and one active stream per board. It protects public interfaces and resource lifetimes; [control](../control-subsystem.md) defines logical discovery and RPC behavior. Recording, PTZ, cloud service and Internet-facing security are outside the implemented scope.
 
 ## 2. One production acquisition path
 
-The [architecture views](../architecture.md#physical-topology) show the physical and software paths. This contract fixes their ownership and interface boundaries.
-
-- **Control plane:** gRPC Configure/Start/Stop/Status and session state.
-- **Data plane:** device frames → V4L2 backend → HAL → GStreamer/network media.
-- Control changes the video path's lifecycle; frame payload does not travel through gRPC.
-- Production has one capture owner. Diagnostic `v4l2src` must not run on the same camera concurrently. The simulated backend **replaces** V4L2 in tests; it is not a second physical camera.
+Production has one capture owner: CameraService owns the HAL session, and `camstreamsrc` borrows it. Diagnostic `v4l2src` must not capture the same camera concurrently. The simulated backend **replaces** V4L2 in tests; it is not a second physical camera. Control RPCs change the session lifecycle; frame payload does not travel through gRPC.
 
 ## 3. Responsibility & dependency boundaries
 
@@ -28,7 +21,7 @@ The [architecture views](../architecture.md#physical-topology) show the physical
 |Kernel/uvcvideo | USB/device/V4L2 kernel plumbing | Application RPC policy |
 |V4L2 backend C11 | `device_fd`, ioctl, format/buffer/stream lifecycle, backend error | GStreamer/gRPC |
 |Simulated backend C11 | Fake frame descriptors/payloads, deterministic test lifecycle | Physical camera |
-|HAL C11 | C ABI, backend binding/loading, owned opaque camera instances, public token mapping, module lifetime | GStreamer/GStreamer symbols, gRPC/C++ STL |
+|HAL C11 | C ABI, backend binding/loading, owned opaque camera instances, public token mapping, module lifetime | GStreamer types/symbols, gRPC/C++ STL |
 |`camstreamsrc` C/GObject | Borrowed HAL access, caps, copy-first GstBuffer/metadata/frame release bridge | HAL instance/module reference; direct device open/ioctl |
 |Controller C++17 | GStreamer pipeline state, bus and coordinated teardown | Direct backend fd/queue; HAL instance/module reference |
 |CameraService C++17 | HAL instance and backend module client reference, authoritative session state, orchestration, RPC policy | Per-frame V4L2 mechanics |
@@ -89,7 +82,7 @@ Before teardown, prevent new acquisition and coordinate completion/cancellation 
 
 CameraService/session owns the HAL instance and backend module client reference; `camstreamsrc` borrows the instance and performs copy-first acquisition. GStreamerController owns pipeline state, bus and coordinated teardown. Caller serialization includes bounded capture waits and stop coordination. An optional wrapped-memory finalizer cannot call HAL concurrently with acquisition or teardown; it needs a separately approved serialization/lifetime bridge.
 
-Configure reports requested and driver-confirmed active modes separately. A valid active YUYV geometry and nonzero rational frame interval must be confirmed before committing Configured; source caps and nominal duration derive from that active mode, not the request. A missing or ambiguous Video Capture node is not resolved by assuming `/dev/video0`. The implemented logical mapping and generation rules are in the [control contract](../../apps/grpc-control/README.md).
+Configure reports requested and driver-confirmed active modes separately. A valid active YUYV geometry and nonzero rational frame interval must be confirmed before committing Configured; source caps and nominal duration derive from that active mode, not the request. A missing or ambiguous Video Capture node is not resolved by assuming `/dev/video0`. The implemented logical mapping and generation rules are in the [control contract](../control-subsystem.md).
 
 Stop closes source admission, requests flushing, moves the pipeline to NULL, waits for quiescence, retries any pending frame release and unbinds before HAL teardown. If quiescence fails, dependent contexts remain owned. HAL cleanup follows the actual state: a Configured context skips stop; a Started context attempts stop before close. A failed stop must retain its primary error and cannot justify an invalid close; destroy remains best effort after quiescence. A lost or canceled RPC reply does not roll back a committed operation; clients reconcile with GetStatus. See [control](../control-subsystem.md) and [media](../media-subsystem.md) for the implemented transitions.
 

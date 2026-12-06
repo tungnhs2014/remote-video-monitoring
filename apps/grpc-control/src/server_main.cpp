@@ -131,10 +131,17 @@ int main(int argc, char* argv[])
             return 2;
         }
     }
-    const bool valid_media = media.mode == camstream::MediaOutputMode::Local
-                                     ? media.host.empty() && media.port == 0U
-                                     : valid_media_host(media.host) && media.port != 0U;
-    if (settings.backend_path.empty() || settings.plugin_path.empty() || settings.source_identifier.empty() || address.size() > 128U ||
+    bool valid_media = false;
+    if (media.mode == camstream::MediaOutputMode::Local)
+    {
+        valid_media = media.host.empty() && media.port == 0U;
+    }
+    else
+    {
+        valid_media = valid_media_host(media.host) && media.port != 0U;
+    }
+    if (settings.backend_path.empty() || settings.plugin_path.empty() ||
+            settings.source_identifier.empty() || address.size() > 128U ||
             (!loopback_listener(address) && !allow_insecure_lan) || !valid_port || !valid_media)
     {
         usage(argv[0]);
@@ -169,8 +176,10 @@ int main(int argc, char* argv[])
         }
         CAM_LOGI("server started listen=%s security=plaintext_%s", address.c_str(),
                 loopback_listener(address) ? "loopback" : "trusted_lab_opt_in");
-        CAM_LOGI("media mode=%s destination=%s:%u", media.mode == camstream::MediaOutputMode::Local ? "local" : "rtp-jpeg",
-                media.host.empty() ? "none" : media.host.c_str(), static_cast<unsigned>(media.port));
+        CAM_LOGI("media mode=%s destination=%s:%u",
+                media.mode == camstream::MediaOutputMode::Local ? "local" : "rtp-jpeg",
+                media.host.empty() ? "none" : media.host.c_str(),
+                static_cast<unsigned>(media.port));
 
         int signal_number = 0;
         const int signal_result = sigwait(&stop_signals, &signal_number);

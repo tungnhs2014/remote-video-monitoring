@@ -13,6 +13,12 @@ enum
     WAIT_TIMEOUT_MS = 100
 };
 
+/* The session owns camera and its module reference; this source borrows the camera, copies active,
+ * and owns one caps reference. lock guards binding, admission, in-flight capture, sequence, pending
+ * HAL token, flushing, stop intent and fault state. Stop closes admission before pipeline
+ * quiescence; a failed release retains pending_token until a serialized retry after capture has
+ * stopped. The source cannot unbind while that token is outstanding.
+ */
 struct _CamstreamSrc
 {
     GstPushSrc parent;
@@ -28,44 +34,77 @@ struct _CamstreamSrc
     gboolean flushing;
     gboolean stop_intent;
     gboolean faulted;
-#ifdef CAMSTREAM_M4_TESTING
+#ifdef CAMSTREAM_SOURCE_TESTING
     gboolean fail_allocation_once;
 #endif
 };
 
 G_DEFINE_TYPE(CamstreamSrc, camstream_src, GST_TYPE_PUSH_SRC)
 
-static GstStaticPadTemplate source_template =
-        GST_STATIC_PAD_TEMPLATE("src", GST_PAD_SRC, GST_PAD_ALWAYS, GST_STATIC_CAPS("video/x-raw,format=(string)YUY2"));
+static GstStaticPadTemplate source_template = GST_STATIC_PAD_TEMPLATE(
+        "src", GST_PAD_SRC, GST_PAD_ALWAYS, GST_STATIC_CAPS("video/x-raw,format=(string)YUY2"));
 
 static gboolean valid_active(const camstream_camera_stream_config_v1* active)
 {
-    return active != NULL && active->abi_version == CAMSTREAM_CAMERA_ABI_VERSION_V1 &&
-           active->struct_size >= sizeof(*active) && active->pixel_format == CAMSTREAM_CAMERA_PIXEL_FORMAT_YUYV &&
-           active->width >= 2U && (active->width & 1U) == 0U && active->width <= G_MAXINT && active->height > 0U &&
-           active->height <= G_MAXINT && active->frame_rate_numerator > 0U &&
-           active->frame_rate_numerator <= G_MAXINT && active->frame_rate_denominator > 0U &&
-           active->frame_rate_denominator <= G_MAXINT && (guint64)active->width * 2U * active->height <= G_MAXSIZE;
+    if (active == NULL)
+    {
+        return FALSE;
+    }
+    if (active->abi_version != CAMSTREAM_CAMERA_ABI_VERSION_V1 ||
+            active->struct_size < sizeof(*active))
+    {
+        return FALSE;
+    }
+    if (active->pixel_format != CAMSTREAM_CAMERA_PIXEL_FORMAT_YUYV)
+    {
+        return FALSE;
+    }
+    if (active->width < 2U || (active->width & 1U) != 0U || active->width > G_MAXINT ||
+            active->height == 0U || active->height > G_MAXINT)
+    {
+        return FALSE;
+    }
+    if (active->frame_rate_numerator == 0U || active->frame_rate_numerator > G_MAXINT ||
+            active->frame_rate_denominator == 0U || active->frame_rate_denominator > G_MAXINT)
+    {
+        return FALSE;
+    }
+
+    const guint64 frame_size = (guint64)active->width * 2U * active->height;
+    return frame_size <= G_MAXSIZE;
 }
 
-gboolean camstream_src_bind(
-        CamstreamSrc* source, camstream_camera* camera, const camstream_camera_stream_config_v1* active)
+gboolean camstream_src_bind(CamstreamSrc* source, camstream_camera* camera,
+        const camstream_camera_stream_config_v1* active)
 {
     g_return_val_if_fail(CAMSTREAM_IS_SRC(source), FALSE);
-    if ((camera == NULL) != (active == NULL) || (camera != NULL && !valid_active(active)))
+    if (camera == NULL && active != NULL)
     {
         return FALSE;
     }
-    GstCaps* caps = camera == NULL
-                            ? NULL
-                            : gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "YUY2", "width", G_TYPE_INT,
-                                      (gint)active->width, "height", G_TYPE_INT, (gint)active->height, "framerate",
-                                      GST_TYPE_FRACTION, (gint)active->frame_rate_numerator,
-                                      (gint)active->frame_rate_denominator, NULL);
-    if (camera != NULL && caps == NULL)
+    if (camera != NULL && (active == NULL || !valid_active(active)))
     {
         return FALSE;
     }
+
+    GstCaps* caps = NULL;
+    if (camera != NULL)
+    {
+        // clang-format off
+        caps = gst_caps_new_simple("video/x-raw",
+                "format", G_TYPE_STRING, "YUY2",
+                "width", G_TYPE_INT, (gint)active->width,
+                "height", G_TYPE_INT, (gint)active->height,
+                "framerate", GST_TYPE_FRACTION,
+                        (gint)active->frame_rate_numerator, (gint)active->frame_rate_denominator,
+                NULL);
+        // clang-format on
+        if (caps == NULL)
+        {
+            return FALSE;
+        }
+    }
+
     g_mutex_lock(&source->lock);
     if (source->started || source->in_flight || source->pending_token != 0U ||
             (camera != NULL && source->camera != NULL))
@@ -77,16 +116,25 @@ gboolean camstream_src_bind(
         }
         return FALSE;
     }
+
     if (source->caps != NULL)
     {
         gst_caps_unref(source->caps);
     }
     source->caps = caps;
     source->camera = camera;
-    source->active = active == NULL ? (camstream_camera_stream_config_v1){0} : *active;
+    if (active == NULL)
+    {
+        source->active = (camstream_camera_stream_config_v1){0};
+    }
+    else
+    {
+        source->active = *active;
+    }
     source->stop_intent = FALSE;
     source->faulted = FALSE;
     g_mutex_unlock(&source->lock);
+
     GST_DEBUG_OBJECT(source, "%s HAL session", camera == NULL ? "unbound" : "bound");
     return TRUE;
 }
@@ -108,6 +156,7 @@ void camstream_src_request_stop(CamstreamSrc* source)
 gboolean camstream_src_retry_pending_release(CamstreamSrc* source)
 {
     g_return_val_if_fail(CAMSTREAM_IS_SRC(source), FALSE);
+
     g_mutex_lock(&source->lock);
     if (source->started || source->in_flight || source->camera == NULL)
     {
@@ -117,6 +166,7 @@ gboolean camstream_src_retry_pending_release(CamstreamSrc* source)
     const guint64 token = source->pending_token;
     camstream_camera* camera = source->camera;
     g_mutex_unlock(&source->lock);
+
     if (token == 0U)
     {
         return TRUE;
@@ -126,13 +176,15 @@ gboolean camstream_src_retry_pending_release(CamstreamSrc* source)
         CAM_LOGE("pending HAL frame release retry failed");
         return FALSE;
     }
+
     g_mutex_lock(&source->lock);
     source->pending_token = 0U;
     g_mutex_unlock(&source->lock);
+
     return TRUE;
 }
 
-#ifdef CAMSTREAM_M4_TESTING
+#ifdef CAMSTREAM_SOURCE_TESTING
 void camstream_src_test_fail_allocation_once(CamstreamSrc* source)
 {
     g_return_if_fail(CAMSTREAM_IS_SRC(source));
@@ -146,8 +198,8 @@ static GstCaps* camstream_src_get_caps(GstBaseSrc* base, GstCaps* filter)
 {
     CamstreamSrc* source = CAMSTREAM_SRC(base);
     g_mutex_lock(&source->lock);
-    GstCaps* caps =
-            source->caps != NULL ? gst_caps_ref(source->caps) : gst_static_pad_template_get_caps(&source_template);
+    GstCaps* caps = source->caps != NULL ? gst_caps_ref(source->caps)
+                                         : gst_static_pad_template_get_caps(&source_template);
     g_mutex_unlock(&source->lock);
     if (filter != NULL)
     {
@@ -171,8 +223,9 @@ static gboolean camstream_src_start(GstBaseSrc* base)
 {
     CamstreamSrc* source = CAMSTREAM_SRC(base);
     g_mutex_lock(&source->lock);
-    const gboolean ready = source->camera != NULL && source->caps != NULL && source->pending_token == 0U &&
-                           !source->stop_intent && !source->faulted && !source->in_flight;
+    const gboolean ready = source->camera != NULL && source->caps != NULL &&
+                           source->pending_token == 0U && !source->stop_intent &&
+                           !source->faulted && !source->in_flight;
     if (ready)
     {
         source->started = TRUE;
@@ -237,24 +290,26 @@ static gboolean should_flush(CamstreamSrc* source)
     return result;
 }
 
-static gboolean valid_frame(
-        const camstream_camera_frame_v1* frame, const camstream_camera_stream_config_v1* active, gsize row_bytes)
+static gboolean valid_frame(const camstream_camera_frame_v1* frame,
+        const camstream_camera_stream_config_v1* active, gsize row_bytes)
 {
-    if (frame->abi_version != CAMSTREAM_CAMERA_ABI_VERSION_V1 || frame->struct_size < sizeof(*frame) ||
-            frame->frame_token == 0U || frame->width != active->width || frame->height != active->height ||
+    if (frame->abi_version != CAMSTREAM_CAMERA_ABI_VERSION_V1 ||
+            frame->struct_size < sizeof(*frame) || frame->frame_token == 0U ||
+            frame->width != active->width || frame->height != active->height ||
             frame->pixel_format != CAMSTREAM_CAMERA_PIXEL_FORMAT_YUYV || frame->plane_count != 1U)
     {
         return FALSE;
     }
     const camstream_camera_plane_v1* plane = &frame->planes[0];
-    if (plane->abi_version != CAMSTREAM_CAMERA_ABI_VERSION_V1 || plane->struct_size < sizeof(*plane) ||
-            plane->data == NULL || plane->stride < row_bytes)
+    if (plane->abi_version != CAMSTREAM_CAMERA_ABI_VERSION_V1 ||
+            plane->struct_size < sizeof(*plane) || plane->data == NULL || plane->stride < row_bytes)
     {
         return FALSE;
     }
     const guint64 last_row = ((guint64)frame->height - 1U) * plane->stride;
     return last_row <= G_MAXUINT64 - row_bytes && last_row + row_bytes <= G_MAXSIZE &&
-           plane->bytes_used >= last_row + row_bytes && plane->allocation_size >= last_row + row_bytes &&
+           plane->bytes_used >= last_row + row_bytes &&
+           plane->allocation_size >= last_row + row_bytes &&
            plane->bytes_used <= plane->allocation_size;
 }
 
@@ -272,8 +327,8 @@ static GstClockTime running_time(GstElement* element)
 }
 
 /* The caller owns both the HAL token and any unpublished output on every path. */
-static gboolean copy_frame_payload(const camstream_camera_frame_v1* frame, gsize row_bytes, gsize image_bytes, gboolean fail_allocation,
-        GstBuffer** output, const char** failure)
+static gboolean copy_frame_payload(const camstream_camera_frame_v1* frame, gsize row_bytes,
+        gsize image_bytes, gboolean fail_allocation, GstBuffer** output, const char** failure)
 {
     *output = fail_allocation ? NULL : gst_buffer_new_allocate(NULL, image_bytes, NULL);
     if (*output == NULL)
@@ -295,7 +350,8 @@ static gboolean copy_frame_payload(const camstream_camera_frame_v1* frame, gsize
     }
     for (guint32 row = 0U; row < frame->height; ++row)
     {
-        memcpy(map.data + (gsize)row * row_bytes, frame->planes[0].data + (gsize)row * frame->planes[0].stride, row_bytes);
+        memcpy(map.data + (gsize)row * row_bytes,
+                frame->planes[0].data + (gsize)row * frame->planes[0].stride, row_bytes);
     }
     gst_buffer_unmap(*output, &map);
     return TRUE;
@@ -309,7 +365,8 @@ static GstFlowReturn camstream_src_create(GstPushSrc* push, GstBuffer** publishe
     const char* failure = NULL;
     guint64 token = 0U;
     GstClockTime pts = GST_CLOCK_TIME_NONE;
-    camstream_camera_frame_v1 frame = {.abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1, .struct_size = sizeof(frame)};
+    camstream_camera_frame_v1 frame = {
+            .abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1, .struct_size = sizeof(frame)};
     *published = NULL;
 
     g_mutex_lock(&source->lock);
@@ -328,6 +385,8 @@ static GstFlowReturn camstream_src_create(GstPushSrc* push, GstBuffer** publishe
     const camstream_camera_stream_config_v1 active = source->active;
     g_mutex_unlock(&source->lock);
 
+    /* This in-flight reservation keeps the borrowed session alive until capture exits. Stop closes
+     * admission to new captures before teardown. */
     for (;;)
     {
         if (should_flush(source))
@@ -335,7 +394,8 @@ static GstFlowReturn camstream_src_create(GstPushSrc* push, GstBuffer** publishe
             flow = GST_FLOW_FLUSHING;
             goto done;
         }
-        const camstream_camera_status_t waited = camstream_camera_wait_frame(camera, WAIT_TIMEOUT_MS);
+        const camstream_camera_status_t waited =
+                camstream_camera_wait_frame(camera, WAIT_TIMEOUT_MS);
         if (waited == CAMSTREAM_CAMERA_STATUS_TIMEOUT)
         {
             continue;
@@ -370,6 +430,7 @@ static GstFlowReturn camstream_src_create(GstPushSrc* push, GstBuffer** publishe
         flow = GST_FLOW_FLUSHING;
         goto done;
     }
+
     const gsize row_bytes = (gsize)active.width * 2U;
     const gsize image_bytes = row_bytes * active.height;
     if (!valid_frame(&frame, &active, row_bytes))
@@ -378,7 +439,7 @@ static GstFlowReturn camstream_src_create(GstPushSrc* push, GstBuffer** publishe
         goto done;
     }
 
-#ifdef CAMSTREAM_M4_TESTING
+#ifdef CAMSTREAM_SOURCE_TESTING
     g_mutex_lock(&source->lock);
     const gboolean fail_allocation = source->fail_allocation_once;
     source->fail_allocation_once = FALSE;
@@ -402,9 +463,10 @@ static GstFlowReturn camstream_src_create(GstPushSrc* push, GstBuffer** publishe
         goto done;
     }
     token = 0U;
+
     GST_BUFFER_PTS(output) = pts;
-    GST_BUFFER_DURATION(output) =
-            gst_util_uint64_scale(GST_SECOND, active.frame_rate_denominator, active.frame_rate_numerator);
+    GST_BUFFER_DURATION(output) = gst_util_uint64_scale(
+            GST_SECOND, active.frame_rate_denominator, active.frame_rate_numerator);
     g_mutex_lock(&source->lock);
     if (source->flushing || source->stop_intent || !source->started)
     {
@@ -424,6 +486,7 @@ static GstFlowReturn camstream_src_create(GstPushSrc* push, GstBuffer** publishe
     flow = GST_FLOW_OK;
 
 done:
+    /* Unpublished output remains source-owned; a failed HAL release retains token ownership. */
     if (token != 0U && camstream_camera_release_frame(camera, token) != CAMSTREAM_CAMERA_STATUS_OK)
     {
         g_mutex_lock(&source->lock);
@@ -447,7 +510,8 @@ done:
     if (failure != NULL)
     {
         CAM_LOGE("%s", failure);
-        GST_ELEMENT_ERROR(source, RESOURCE, FAILED, ("%s", failure), ("camstreamsrc frame transfer failed"));
+        GST_ELEMENT_ERROR(
+                source, RESOURCE, FAILED, ("%s", failure), ("camstreamsrc frame transfer failed"));
     }
     return flow;
 }
@@ -470,14 +534,18 @@ static void camstream_src_finalize(GObject* object)
 static void camstream_src_class_init(CamstreamSrcClass* klass)
 {
     GST_DEBUG_CATEGORY_INIT(camstream_src_debug, "camstreamsrc", 0, "Camera HAL copy-first source");
+
     GObjectClass* object_class = G_OBJECT_CLASS(klass);
     GstElementClass* element_class = GST_ELEMENT_CLASS(klass);
     GstBaseSrcClass* base_class = GST_BASE_SRC_CLASS(klass);
     GstPushSrcClass* push_class = GST_PUSH_SRC_CLASS(klass);
+
     object_class->finalize = camstream_src_finalize;
     gst_element_class_set_static_metadata(element_class, "Camera HAL source", "Source/Video",
-            "Copy-first live YUY2 source using a session-owned Camera HAL", "Remote Video Monitoring");
+            "Copy-first live YUY2 source using a session-owned Camera HAL",
+            "Remote Video Monitoring");
     gst_element_class_add_static_pad_template(element_class, &source_template);
+
     base_class->get_caps = camstream_src_get_caps;
     base_class->set_caps = camstream_src_set_caps;
     base_class->start = GST_DEBUG_FUNCPTR(camstream_src_start);
@@ -499,5 +567,6 @@ static gboolean plugin_init(GstPlugin* plugin)
     return gst_element_register(plugin, "camstreamsrc", GST_RANK_NONE, CAMSTREAM_TYPE_SRC);
 }
 
-GST_PLUGIN_DEFINE(GST_VERSION_MAJOR, GST_VERSION_MINOR, camstreamsrc, "Camera HAL copy-first source", plugin_init,
-        "1.0", "unknown", "remote-video-monitoring", "local")
+GST_PLUGIN_DEFINE(GST_VERSION_MAJOR, GST_VERSION_MINOR, camstreamsrc,
+        "Camera HAL copy-first source", plugin_init, "1.0", "unknown", "remote-video-monitoring",
+        "local")

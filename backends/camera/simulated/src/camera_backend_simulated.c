@@ -109,16 +109,23 @@ static void fill_supported_configuration(camstream_camera_stream_config_v1* conf
 
 static bool supported_configuration(const camstream_camera_stream_config_v1* configuration)
 {
-    if (!valid_header(configuration->abi_version, configuration->struct_size, sizeof(*configuration)))
+    if (!valid_header(
+                configuration->abi_version, configuration->struct_size, sizeof(*configuration)))
     {
         return false;
     }
-    const size_t length = bounded_length(configuration->source_identifier, CAMSTREAM_CAMERA_MAX_SOURCE_ID_SIZE);
-    return length == sizeof(source_identifier) - 1U &&
-           memcmp(configuration->source_identifier, source_identifier, sizeof(source_identifier)) == 0 &&
-           configuration->width == SIM_WIDTH && configuration->height == SIM_HEIGHT &&
+    const size_t length =
+            bounded_length(configuration->source_identifier, CAMSTREAM_CAMERA_MAX_SOURCE_ID_SIZE);
+    if (length != sizeof(source_identifier) - 1U ||
+            memcmp(configuration->source_identifier, source_identifier,
+                    sizeof(source_identifier)) != 0)
+    {
+        return false;
+    }
+    return configuration->width == SIM_WIDTH && configuration->height == SIM_HEIGHT &&
            configuration->pixel_format == CAMSTREAM_CAMERA_PIXEL_FORMAT_YUYV &&
-           configuration->frame_rate_numerator == 30U && configuration->frame_rate_denominator == 1U;
+           configuration->frame_rate_numerator == 30U &&
+           configuration->frame_rate_denominator == 1U;
 }
 
 static bool has_outstanding_frame(const camstream_camera_instance* camera)
@@ -216,20 +223,23 @@ static void simulated_destroy(camstream_camera_instance* camera)
     free(camera);
 }
 
-static camstream_camera_status_t simulated_open(camstream_camera_instance* camera, const char* source)
+static camstream_camera_status_t simulated_open(
+        camstream_camera_instance* camera, const char* source)
 {
     if (camera == NULL || source == NULL || source[0] == '\0')
     {
-        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT, "open requires a source identifier");
+        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT,
+                "open requires a source identifier");
     }
     if (camera->state != SIM_CREATED)
     {
-        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "open requires Created state");
+        return set_error(
+                camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "open requires Created state");
     }
     if (strcmp(source, source_identifier) != 0)
     {
-        return set_error(
-                camera, CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED, "simulated backend supports only source simulated0");
+        return set_error(camera, CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED,
+                "simulated backend supports only source simulated0");
     }
     camera->state = SIM_OPEN;
     clear_error(camera);
@@ -249,11 +259,13 @@ static camstream_camera_status_t simulated_close(camstream_camera_instance* came
     }
     if (camera->state == SIM_STARTED)
     {
-        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "close requires stop first");
+        return set_error(
+                camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "close requires stop first");
     }
     if (has_outstanding_frame(camera))
     {
-        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "close requires every frame to be released");
+        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE,
+                "close requires every frame to be released");
     }
     camera->state = SIM_CREATED;
     clear_error(camera);
@@ -264,14 +276,16 @@ static camstream_camera_status_t simulated_get_capabilities(
         camstream_camera_instance* camera, camstream_camera_capabilities_v1* capabilities)
 {
     if (camera == NULL || capabilities == NULL ||
-            !valid_header(capabilities->abi_version, capabilities->struct_size, sizeof(*capabilities)))
+            !valid_header(
+                    capabilities->abi_version, capabilities->struct_size, sizeof(*capabilities)))
     {
-        return set_error(
-                camera, CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT, "get_capabilities received invalid output storage");
+        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT,
+                "get_capabilities received invalid output storage");
     }
     if (camera->state != SIM_OPEN && camera->state != SIM_CONFIGURED)
     {
-        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "get_capabilities requires an open source");
+        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE,
+                "get_capabilities requires an open source");
     }
     memset(capabilities, 0, sizeof(*capabilities));
     capabilities->abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1;
@@ -283,22 +297,25 @@ static camstream_camera_status_t simulated_get_capabilities(
 }
 
 static camstream_camera_status_t simulated_get_stream_configuration(
-        camstream_camera_instance* camera, uint32_t index, camstream_camera_stream_config_v1* configuration)
+        camstream_camera_instance* camera, uint32_t index,
+        camstream_camera_stream_config_v1* configuration)
 {
     if (camera == NULL || configuration == NULL ||
-            !valid_header(configuration->abi_version, configuration->struct_size, sizeof(*configuration)))
+            !valid_header(
+                    configuration->abi_version, configuration->struct_size, sizeof(*configuration)))
     {
         return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT,
                 "get_stream_configuration received invalid output storage");
     }
     if (camera->state != SIM_OPEN)
     {
-        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "get_stream_configuration requires Open state");
+        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE,
+                "get_stream_configuration requires Open state");
     }
     if (index != 0U)
     {
-        return set_error(
-                camera, CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT, "stream-configuration index is out of range");
+        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT,
+                "stream-configuration index is out of range");
     }
     fill_supported_configuration(configuration);
     clear_error(camera);
@@ -306,16 +323,19 @@ static camstream_camera_status_t simulated_get_stream_configuration(
 }
 
 static camstream_camera_status_t simulated_configure(camstream_camera_instance* camera,
-        const camstream_camera_stream_config_v1* requested, camstream_camera_stream_config_v1* active)
+        const camstream_camera_stream_config_v1* requested,
+        camstream_camera_stream_config_v1* active)
 {
     if (camera == NULL || requested == NULL || active == NULL ||
             !valid_header(active->abi_version, active->struct_size, sizeof(*active)))
     {
-        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT, "configure received invalid arguments");
+        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT,
+                "configure received invalid arguments");
     }
     if (camera->state != SIM_OPEN)
     {
-        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "configure requires Open state");
+        return set_error(
+                camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "configure requires Open state");
     }
     if (!supported_configuration(requested))
     {
@@ -336,7 +356,8 @@ static camstream_camera_status_t simulated_start(camstream_camera_instance* came
     }
     if (camera->state != SIM_CONFIGURED)
     {
-        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "start requires Configured state");
+        return set_error(
+                camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "start requires Configured state");
     }
     camera->next_sequence = 0U;
     camera->next_token = SIM_INITIAL_TOKEN;
@@ -351,7 +372,8 @@ static camstream_camera_status_t simulated_start(camstream_camera_instance* came
     return CAMSTREAM_CAMERA_STATUS_OK;
 }
 
-static camstream_camera_status_t simulated_wait_frame(camstream_camera_instance* camera, uint32_t timeout_ms)
+static camstream_camera_status_t simulated_wait_frame(
+        camstream_camera_instance* camera, uint32_t timeout_ms)
 {
     (void)timeout_ms;
     if (camera == NULL)
@@ -360,11 +382,13 @@ static camstream_camera_status_t simulated_wait_frame(camstream_camera_instance*
     }
     if (camera->state != SIM_STARTED)
     {
-        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "wait_frame requires Started state");
+        return set_error(
+                camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "wait_frame requires Started state");
     }
     if (camera->next_token == 0U)
     {
-        return set_error(camera, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, "simulated frame-token space is exhausted");
+        return set_error(camera, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR,
+                "simulated frame-token space is exhausted");
     }
     if (!has_available_buffer(camera))
     {
@@ -377,23 +401,27 @@ static camstream_camera_status_t simulated_wait_frame(camstream_camera_instance*
 static camstream_camera_status_t simulated_acquire_frame(
         camstream_camera_instance* camera, camstream_camera_frame_v1* frame)
 {
-    if (camera == NULL || frame == NULL || !valid_header(frame->abi_version, frame->struct_size, sizeof(*frame)))
+    if (camera == NULL || frame == NULL ||
+            !valid_header(frame->abi_version, frame->struct_size, sizeof(*frame)))
     {
-        return set_error(
-                camera, CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT, "acquire_frame received invalid output storage");
+        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT,
+                "acquire_frame received invalid output storage");
     }
     if (camera->state != SIM_STARTED)
     {
-        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "acquire_frame requires Started state");
+        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE,
+                "acquire_frame requires Started state");
     }
     if (camera->next_token == 0U)
     {
-        return set_error(camera, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, "simulated frame-token space is exhausted");
+        return set_error(camera, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR,
+                "simulated frame-token space is exhausted");
     }
     simulated_buffer* buffer = find_available_buffer(camera);
     if (buffer == NULL)
     {
-        return set_error(camera, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, "all simulated frame buffers are outstanding");
+        return set_error(camera, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR,
+                "all simulated frame buffers are outstanding");
     }
 
     const uint64_t sequence = camera->next_sequence;
@@ -404,7 +432,8 @@ static camstream_camera_status_t simulated_acquire_frame(
     struct timespec timestamp = {0};
     if (clock_gettime(CLOCK_MONOTONIC, &timestamp) != 0)
     {
-        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, "simulated monotonic clock failed");
+        return set_error(
+                camera, CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, "simulated monotonic clock failed");
     }
 
     ++camera->next_sequence;
@@ -416,7 +445,8 @@ static camstream_camera_status_t simulated_acquire_frame(
     frame->struct_size = sizeof(*frame);
     frame->frame_token = buffer->token;
     frame->sequence_number = sequence;
-    frame->monotonic_timestamp_ns = (uint64_t)timestamp.tv_sec * UINT64_C(1000000000) + (uint64_t)timestamp.tv_nsec;
+    frame->monotonic_timestamp_ns =
+            (uint64_t)timestamp.tv_sec * UINT64_C(1000000000) + (uint64_t)timestamp.tv_nsec;
     frame->width = SIM_WIDTH;
     frame->height = SIM_HEIGHT;
     frame->pixel_format = CAMSTREAM_CAMERA_PIXEL_FORMAT_YUYV;
@@ -431,21 +461,24 @@ static camstream_camera_status_t simulated_acquire_frame(
     return CAMSTREAM_CAMERA_STATUS_OK;
 }
 
-static camstream_camera_status_t simulated_release_frame(camstream_camera_instance* camera, uint64_t token)
+static camstream_camera_status_t simulated_release_frame(
+        camstream_camera_instance* camera, uint64_t token)
 {
     if (camera == NULL || token == 0U)
     {
-        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT, "release_frame requires a nonzero token");
+        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT,
+                "release_frame requires a nonzero token");
     }
     if (camera->state != SIM_STARTED)
     {
-        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "release_frame requires Started state");
+        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE,
+                "release_frame requires Started state");
     }
     simulated_buffer* buffer = find_token(camera, token);
     if (buffer == NULL)
     {
-        return set_error(
-                camera, CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT, "frame token is unknown or already released");
+        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT,
+                "frame token is unknown or already released");
     }
     buffer->outstanding = false;
     buffer->token = 0U;
@@ -466,11 +499,13 @@ static camstream_camera_status_t simulated_stop(camstream_camera_instance* camer
     }
     if (camera->state != SIM_STARTED)
     {
-        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "stop requires Started state");
+        return set_error(
+                camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "stop requires Started state");
     }
     if (has_outstanding_frame(camera))
     {
-        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "stop requires every frame to be released");
+        return set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE,
+                "stop requires every frame to be released");
     }
     camera->state = SIM_STOPPED;
     clear_error(camera);
@@ -484,7 +519,8 @@ static camstream_camera_status_t simulated_get_last_error(
     {
         return CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT;
     }
-    const int result = snprintf(buffer, buffer_size, "%s", camera->last_error != NULL ? camera->last_error : "");
+    const int result = snprintf(
+            buffer, buffer_size, "%s", camera->last_error != NULL ? camera->last_error : "");
     if (result < 0)
     {
         buffer[0] = '\0';

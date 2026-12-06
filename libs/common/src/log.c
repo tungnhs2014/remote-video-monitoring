@@ -13,7 +13,11 @@
 static bool monotonic_milliseconds(uint64_t* milliseconds)
 {
     struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 || now.tv_sec < (time_t)0 || now.tv_nsec < 0L || now.tv_nsec >= 1000000000L)
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+    {
+        return false;
+    }
+    if (now.tv_sec < (time_t)0 || now.tv_nsec < 0L || now.tv_nsec >= 1000000000L)
     {
         return false;
     }
@@ -33,7 +37,8 @@ void camstream_log_write(const char* module, camstream_log_level level, const ch
 {
     const int caller_errno = errno;
     static const char* const names[] = {"ERROR", "WARN", "INFO", "DEBUG"};
-    const char* name = (unsigned)level < sizeof(names) / sizeof(names[0]) ? names[level] : "UNKNOWN";
+    const char* name =
+            (unsigned)level < sizeof(names) / sizeof(names[0]) ? names[level] : "UNKNOWN";
     uint64_t timestamp_ms = 0U;
     const bool timestamp_available = monotonic_milliseconds(&timestamp_ms);
 

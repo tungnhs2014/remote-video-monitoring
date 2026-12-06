@@ -5,7 +5,7 @@
 
 #include "camera_control.grpc.pb.h"
 
-#ifdef CAMSTREAM_M6_TESTING
+#ifdef CAMSTREAM_CONTROL_TESTING
 #include <functional>
 #endif
 #include <string>
@@ -13,7 +13,8 @@
 namespace camstream
 {
 
-/** Operator-selected server mapping; no RPC client chooses these paths or source identifier. */
+/** @brief Operator-selected server mapping; no RPC client chooses these paths or source identifier.
+ */
 struct CameraControlSettings
 {
     std::string backend_path;
@@ -21,31 +22,51 @@ struct CameraControlSettings
     std::string source_identifier;
 };
 
-/** Implements the single-camera control RPCs for logical ID camera0.
- * Borrows one process-owned CameraService; the server drains handlers before destroying that service.
- * Mutating calls require an expected generation. A lost/cancelled reply does not undo a committed operation;
- * clients reconcile through GetStatus. Media payload never crosses this interface.
+/** @brief Implements the single-camera control RPCs for logical ID camera0.
+ * Borrows one process-owned CameraService; the server drains handlers before destroying that
+ * service. The adapter validates each request before forwarding to serialized service operations.
+ * Mutating calls require presence of expected_generation, including a value of zero; a stale value
+ * fails before mutation. A deadline/cancellation observed before action prevents execution, while
+ * cancellation after service commit cannot undo that operation. A lost/cancelled reply therefore
+ * requires GetStatus reconciliation before retry. CameraStatus reports the local sender counter,
+ * not receiver-decoded frames; media payload never crosses this interface.
  */
 class CameraControlAdapter final : public control::v1::CameraControl::Service
 {
   public:
-    /** Validates the operator mapping; throws std::invalid_argument for missing or oversized fields. */
+    /** @brief Validates the operator mapping.
+     * @param[in] service Process-owned service, which must outlive the adapter and RPC handlers.
+     * @param[in] settings Backend, plugin and source paths selected locally by the operator.
+     * @throws std::invalid_argument if a required mapping field is missing or oversized.
+     */
     CameraControlAdapter(CameraService& service, CameraControlSettings settings);
 
-    grpc::Status ListCameras(
-            grpc::ServerContext* context, const control::v1::ListCamerasRequest* request, control::v1::ListCamerasReply* reply) override;
-    grpc::Status GetCapabilities(
-            grpc::ServerContext* context, const control::v1::CameraRequest* request, control::v1::GetCapabilitiesReply* reply) override;
-    grpc::Status GetStatus(
-            grpc::ServerContext* context, const control::v1::CameraRequest* request, control::v1::CameraStatus* reply) override;
-    grpc::Status ConfigureCamera(
-            grpc::ServerContext* context, const control::v1::ConfigureCameraRequest* request, control::v1::CameraStatus* reply) override;
-    grpc::Status StartStream(
-            grpc::ServerContext* context, const control::v1::TransitionRequest* request, control::v1::CameraStatus* reply) override;
-    grpc::Status StopStream(
-            grpc::ServerContext* context, const control::v1::TransitionRequest* request, control::v1::CameraStatus* reply) override;
+    grpc::Status ListCameras(grpc::ServerContext* context,
+            const control::v1::ListCamerasRequest* request,
+            control::v1::ListCamerasReply* reply) override;
+    grpc::Status GetCapabilities(grpc::ServerContext* context,
+            const control::v1::CameraRequest* request,
+            control::v1::GetCapabilitiesReply* reply) override;
+    /** @brief Returns the current local service snapshot; may also observe a queued bus fault. */
+    grpc::Status GetStatus(grpc::ServerContext* context, const control::v1::CameraRequest* request,
+            control::v1::CameraStatus* reply) override;
+    /** @brief Commits a requested mode only after HAL and controller compatibility checks succeed.
+     * On a successful service operation, a subsequent cancellation can still suppress this RPC's
+     * reply; GetStatus reveals the committed generation and backend-confirmed active mode.
+     */
+    grpc::Status ConfigureCamera(grpc::ServerContext* context,
+            const control::v1::ConfigureCameraRequest* request,
+            control::v1::CameraStatus* reply) override;
+    /** @brief Starts the configured session with the required generation precondition. */
+    grpc::Status StartStream(grpc::ServerContext* context,
+            const control::v1::TransitionRequest* request,
+            control::v1::CameraStatus* reply) override;
+    /** @brief Stops the session with the required generation precondition. */
+    grpc::Status StopStream(grpc::ServerContext* context,
+            const control::v1::TransitionRequest* request,
+            control::v1::CameraStatus* reply) override;
 
-#ifdef CAMSTREAM_M6_TESTING
+#ifdef CAMSTREAM_CONTROL_TESTING
     void set_after_commit_hook(std::function<void(const char*)> hook);
 #endif
 
@@ -56,7 +77,7 @@ class CameraControlAdapter final : public control::v1::CameraControl::Service
 
     CameraService& service_;
     CameraControlSettings settings_;
-#ifdef CAMSTREAM_M6_TESTING
+#ifdef CAMSTREAM_CONTROL_TESTING
     std::function<void(const char*)> after_commit_hook_;
 #endif
 };

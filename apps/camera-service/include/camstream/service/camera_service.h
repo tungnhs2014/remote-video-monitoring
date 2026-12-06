@@ -5,7 +5,7 @@
 #include <camstream/controller/gstreamer_controller.h>
 
 #include <cstdint>
-#ifdef CAMSTREAM_M6_TESTING
+#ifdef CAMSTREAM_CONTROL_TESTING
 #include <functional>
 #endif
 #include <mutex>
@@ -33,9 +33,14 @@ enum class CameraServiceOperation
     Discover
 };
 
-/** Snapshot of the authoritative session and most recent operation.
+/** @brief Snapshot of the authoritative session and most recent service operation.
+ * requested is the mode last copied into service state after validation; it can describe a failed
+ * setup attempt. active is the backend-confirmed mode when populated. Zero width denotes an absent
+ * mode. A failed Configure does not commit a new Configured state.
  * generation advances on state changes within this process; it is not a persistent session ID.
- * frames counts the controller's local observation point, not remote video delivery.
+ * frames counts the controller's local sender observation point, not remote receipt or decoding.
+ * last_operation_status is the service's HAL-compatible outcome for the last attempted operation;
+ * detail describes a failed operation or fault and may be replaced by a later call.
  */
 struct CameraServiceStatus
 {
@@ -50,7 +55,12 @@ struct CameraServiceStatus
     std::string detail;
 };
 
-/** Operation outcome; committed_status is present only after success. */
+/** @brief Result of one serialized service operation.
+ * hal_status carries a HAL status or the service's mapping for validation/controller failures;
+ * it does not imply that every failure originated in HAL. committed_status is populated only on
+ * success and represents the state after the operation. On failure, call status() to reconcile
+ * state, especially after cleanup failure or a lost RPC reply.
+ */
 struct CameraServiceResult
 {
     bool success;
@@ -59,7 +69,10 @@ struct CameraServiceResult
     std::optional<CameraServiceStatus> committed_status = std::nullopt;
 };
 
-/** Enumerated HAL modes and their operation result. */
+/** @brief Indexed HAL discovery result from a temporary camera session.
+ * maximum_plane_count and modes are valid for use only when result.success is true. They describe
+ * reported capabilities, not proof that a later Configure or target capture will succeed.
+ */
 struct CameraServiceCapabilities
 {
     CameraServiceResult result;
@@ -70,7 +83,8 @@ struct CameraServiceCapabilities
 /**
  * Owns one HAL camera and backend module client reference per configured session.
  * Configure -> Start -> Stop releases the context; Restart requires Configure again.
- * Public calls are serialized internally. The source borrows HAL only while the controller is active.
+ * Public calls are serialized internally. The source borrows HAL only while the controller is
+ * active.
  */
 class CameraService final
 {
@@ -82,34 +96,55 @@ class CameraService final
     CameraService(const CameraService&) = delete;
     CameraService& operator=(const CameraService&) = delete;
 
-    /** Loads one backend, opens the requested source and reports its backend-confirmed active mode.
-     * Requires Idle, or an identical request while Configured. A supplied expected_generation must match
-     * the current snapshot. If a post-load step fails, cleanup is attempted before Configured is committed.
+    /** @brief Loads one backend, opens the requested source and commits a confirmed active mode.
+     * Requires Idle, or an identical request while Configured. A supplied expected_generation must
+     * match the current snapshot. If a post-load step fails, cleanup is attempted before Configured
+     * is committed. The request includes a caller-initialized HAL ABI header and source identifier;
+     * the active mode is available through committed_status on success.
+     * @param[in] backend_path Backend module selected by the local operator.
+     * @param[in] plugin_path GStreamer plugin selected by the local operator.
+     * @param[in] requested Desired mode and source; copied for the attempt and retained in the
+     *            service snapshot even if backend setup later fails.
+     * @param[in] expected_generation Optional optimistic concurrency precondition.
+     * @return Success with committed snapshot, or a failure with HAL-compatible status and detail.
      */
     CameraServiceResult configure(const std::string& backend_path, const std::string& plugin_path,
-            const camstream_camera_stream_config_v1& requested, std::optional<std::uint64_t> expected_generation = std::nullopt);
+            const camstream_camera_stream_config_v1& requested,
+            std::optional<std::uint64_t> expected_generation = std::nullopt);
 
-    /** Starts HAL before the source pipeline; requires Configured and checks expected_generation when supplied. */
+    /** @brief Starts HAL before the source pipeline.
+     * @param[in] expected_generation Optional generation precondition; requires Configured state.
+     * @return Success with Streaming snapshot, or a failure with status and cleanup detail.
+     */
     CameraServiceResult start(std::optional<std::uint64_t> expected_generation = std::nullopt);
 
-    /** Quiesces the pipeline before HAL cleanup and final module unload. Safe to repeat from Idle.
-     * A failed quiescence retains the borrowed camera; expected_generation is checked when supplied.
+    /** @brief Quiesces the pipeline before HAL cleanup and final module unload.
+     * Safe to repeat from Idle.
+     * A failed quiescence retains the borrowed camera; expected_generation is checked when
+     * supplied.
+     * @param[in] expected_generation Optional generation precondition.
+     * @return Success with committed snapshot, or failure with retained ownership as applicable.
      */
     CameraServiceResult stop(std::optional<std::uint64_t> expected_generation = std::nullopt);
 
-    /** Enumerates HAL-reported modes while Idle using a temporary service-owned camera, then releases it.
-     * This does not prove physical device availability after the call returns.
+    /** @brief Enumerates HAL-reported modes while Idle using a temporary service-owned camera, then
+     * attempts cleanup. This does not prove physical device availability after the call returns.
+     * @param[in] backend_path Backend module selected by the local operator.
+     * @param[in] source_identifier Bounded source identifier used for temporary Open.
+     * @return Operation result and capability fields; fields are meaningful only on success.
      */
-    CameraServiceCapabilities discover(const std::string& backend_path, const std::string& source_identifier);
+    CameraServiceCapabilities discover(
+            const std::string& backend_path, const std::string& source_identifier);
 
-    /** Returns current state and drains bus errors without touching HAL during streaming.
+    /** @brief Returns current state and drains bus errors without touching HAL during streaming.
      * This call is serialized with control operations and may transition Streaming to Faulted.
+     * @return Current session snapshot, including the most recent operation outcome.
      */
     CameraServiceStatus status();
-#ifdef CAMSTREAM_M6_TESTING
+#ifdef CAMSTREAM_CONTROL_TESTING
     void set_before_configure_hook(std::function<void()> hook);
 #endif
-#ifdef CAMSTREAM_M5_TESTING
+#ifdef CAMSTREAM_CONTROLLER_TESTING
     /** Test-only observation; does not enter the serialized control-call mutex. */
     bool quiescence_started_for_test() const noexcept
     {
@@ -118,13 +153,15 @@ class CameraService final
 #endif
 
   private:
-    CameraServiceResult configure_locked(
-            const std::string& backend_path, const std::string& plugin_path, const camstream_camera_stream_config_v1& requested);
+    CameraServiceResult configure_locked(const std::string& backend_path,
+            const std::string& plugin_path, const camstream_camera_stream_config_v1& requested);
     CameraServiceResult start_locked();
     CameraServiceResult stop_locked();
     CameraServiceResult hal_failure(const char* operation, camstream_camera_status_t code) const;
-    CameraServiceResult finish_locked(CameraServiceOperation operation, CameraServiceState previous, CameraServiceResult result);
-    CameraServiceResult check_generation_locked(std::optional<std::uint64_t> expected_generation) const;
+    CameraServiceResult finish_locked(CameraServiceOperation operation,
+            CameraServiceState previous_state, CameraServiceResult result);
+    CameraServiceResult check_generation_locked(
+            std::optional<std::uint64_t> expected_generation) const;
 
     std::mutex operation_mutex_;
     GStreamerController controller_;
@@ -142,7 +179,7 @@ class CameraService final
     std::string backend_path_;
     std::string plugin_path_;
     std::string last_error_;
-#ifdef CAMSTREAM_M6_TESTING
+#ifdef CAMSTREAM_CONTROL_TESTING
     std::function<void()> before_configure_hook_;
 #endif
 };

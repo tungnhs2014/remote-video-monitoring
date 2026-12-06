@@ -5,6 +5,117 @@ CONF="/etc/wpa_supplicant.conf"
 WPA_PID="/run/wpa_supplicant-${IFACE}.pid"
 DHCP_PID="/run/udhcpc-${IFACE}.pid"
 
+process_alive()
+{
+    kill -0 "$1" 2>/dev/null || return 1
+    [ -r "/proc/$1/stat" ] || return 1
+    IFS= read -r process_stat < "/proc/$1/stat" || return 1
+    process_state=${process_stat##*) }
+    process_state=${process_state%% *}
+    case "$process_state" in
+        Z|X|x) return 1 ;;
+    esac
+}
+
+matches_process()
+{
+    expected_exe=$(readlink -f "$(command -v "$2")") || return 1
+    actual_exe=$(readlink "/proc/$1/exe") || return 1
+    [ "$actual_exe" = "$expected_exe" ] || return 1
+
+    # udhcpc may run as a BusyBox applet; require its own interface and PID arguments.
+    tr '\000' '\n' < "/proc/$1/cmdline" | awk -v kind="$2" -v iface="$IFACE" \
+        -v pidfile="$3" -v conf="$CONF" '
+        NR == 1 {
+            command = $0
+            sub(/^.*\//, "", command)
+            if (command == kind) owned = 1
+            if (command == "busybox" && kind == "udhcpc") busybox = 1
+        }
+        NR == 2 && busybox && $0 == "udhcpc" { owned = 1 }
+        previous == "-i" && $0 == iface { interface = 1 }
+        previous == "-P" && $0 == pidfile && kind == "wpa_supplicant" { pid_option = 1 }
+        previous == "-p" && $0 == pidfile && kind == "udhcpc" { pid_option = 1 }
+        previous == "-c" && $0 == conf { config_option = 1 }
+        { previous = $0 }
+        END {
+            if (kind == "wpa_supplicant") exit !(owned && interface && pid_option && config_option)
+            exit !(owned && interface && pid_option)
+        }
+    '
+}
+
+# Return 0 for our live daemon, 1 for absent/stale, and 2 for unsafe or unowned state.
+pid_state()
+{
+    pid_file=$1
+    kind=$2
+    if [ ! -e "$pid_file" ] && [ ! -L "$pid_file" ]; then
+        return 1
+    fi
+    if [ -L "$pid_file" ] || [ ! -f "$pid_file" ] || [ ! -r "$pid_file" ]; then
+        return 2
+    fi
+
+    pid=
+    extra=
+    {
+        IFS= read -r pid || [ -n "$pid" ] || return 2
+        if IFS= read -r extra || [ -n "$extra" ]; then
+            return 2
+        fi
+    } < "$pid_file" || return 2
+    case "$pid" in
+        ''|*[!0-9]*) return 2 ;;
+    esac
+    [ "$pid" -gt 1 ] 2>/dev/null || return 2
+    process_alive "$pid" || return 1
+    matches_process "$pid" "$kind" "$pid_file" && return 0
+    process_alive "$pid" || return 1
+    return 2
+}
+
+stop_pid()
+{
+    pid_file=$1
+    kind=$2
+    if pid_state "$pid_file" "$kind"; then
+        managed_pid=$pid
+    else
+        state=$?
+        if [ "$state" -ne 1 ]; then
+            echo "Wi-Fi: refusing to stop an unowned $kind PID" >&2
+            return 1
+        fi
+        if ! rm -f "$pid_file"; then
+            echo "Wi-Fi: cannot remove stale $kind PID file" >&2
+            return 1
+        fi
+        return 0
+    fi
+
+    # A separate /proc check cannot eliminate PID reuse between validation and kill.
+    if ! kill "$managed_pid" 2>/dev/null && process_alive "$managed_pid"; then
+        echo "Wi-Fi: failed to signal $kind PID $managed_pid" >&2
+        return 1
+    fi
+
+    count=0
+    while process_alive "$managed_pid"; do
+        if [ "$count" -ge 5 ]; then
+            echo "Wi-Fi: $kind PID $managed_pid did not stop" >&2
+            return 1
+        fi
+        sleep 1
+        count=$((count + 1))
+    done
+
+    if ! rm -f "$pid_file"; then
+        echo "Wi-Fi: cannot remove $kind PID file" >&2
+        return 1
+    fi
+}
+
 wait_for_interface()
 {
     count=0
@@ -35,35 +146,70 @@ start()
         return 1
     fi
 
-    mkdir -p /run/wpa_supplicant
+    if ! mkdir -p /run/wpa_supplicant; then
+        echo "FAIL: cannot prepare wpa_supplicant runtime directory" >&2
+        return 1
+    fi
 
     ip link set "$IFACE" up || {
         echo "FAIL: cannot enable $IFACE"
         return 1
     }
 
-    if [ ! -f "$WPA_PID" ]; then
-        wpa_supplicant \
-            -B \
-            -P "$WPA_PID" \
-            -D nl80211 \
-            -i "$IFACE" \
-            -c "$CONF" || {
-                echo "FAIL: wpa_supplicant"
-                return 1
-            }
+    wpa_running=0
+    if pid_state "$WPA_PID" wpa_supplicant; then
+        wpa_running=1
+    else
+        state=$?
+        if [ "$state" -eq 2 ]; then
+            echo "FAIL: unowned wpa_supplicant PID file" >&2
+            return 1
+        fi
+    fi
+
+    dhcp_running=0
+    if pid_state "$DHCP_PID" udhcpc; then
+        dhcp_running=1
+    else
+        state=$?
+        if [ "$state" -eq 2 ]; then
+            echo "FAIL: unowned udhcpc PID file" >&2
+            return 1
+        fi
+    fi
+
+    started_wpa=0
+    if [ "$wpa_running" -eq 0 ]; then
+        if ! rm -f "$WPA_PID"; then
+            echo "FAIL: cannot remove stale wpa_supplicant PID file" >&2
+            return 1
+        fi
+        if ! wpa_supplicant -B -P "$WPA_PID" -D nl80211 -i "$IFACE" -c "$CONF"; then
+            echo "FAIL: wpa_supplicant" >&2
+            stop_pid "$WPA_PID" wpa_supplicant || echo "FAIL: WPA cleanup" >&2
+            return 1
+        fi
+        started_wpa=1
     fi
 
     sleep 2
 
-    if [ ! -f "$DHCP_PID" ]; then
-        udhcpc \
-            -b \
-            -p "$DHCP_PID" \
-            -i "$IFACE" || {
-                echo "FAIL: DHCP"
-                return 1
-            }
+    if [ "$dhcp_running" -eq 0 ]; then
+        if ! rm -f "$DHCP_PID"; then
+            echo "FAIL: cannot remove stale udhcpc PID file" >&2
+            if [ "$started_wpa" -eq 1 ]; then
+                stop_pid "$WPA_PID" wpa_supplicant || echo "FAIL: WPA cleanup" >&2
+            fi
+            return 1
+        fi
+        if ! udhcpc -b -p "$DHCP_PID" -i "$IFACE"; then
+            echo "FAIL: DHCP" >&2
+            stop_pid "$DHCP_PID" udhcpc || echo "FAIL: DHCP cleanup" >&2
+            if [ "$started_wpa" -eq 1 ]; then
+                stop_pid "$WPA_PID" wpa_supplicant || echo "FAIL: WPA cleanup" >&2
+            fi
+            return 1
+        fi
     fi
 
     echo "OK"
@@ -73,17 +219,15 @@ stop()
 {
     printf "Stopping Wi-Fi: "
 
-    if [ -f "$DHCP_PID" ]; then
-        kill "$(cat "$DHCP_PID")" 2>/dev/null || true
-        rm -f "$DHCP_PID"
-    fi
+    failed=0
+    stop_pid "$DHCP_PID" udhcpc || failed=1
+    stop_pid "$WPA_PID" wpa_supplicant || failed=1
+    [ "$failed" -eq 0 ] || return 1
 
-    if [ -f "$WPA_PID" ]; then
-        kill "$(cat "$WPA_PID")" 2>/dev/null || true
-        rm -f "$WPA_PID"
+    if [ -d "/sys/class/net/${IFACE}" ] && ! ip link set "$IFACE" down; then
+        echo "FAIL: cannot disable $IFACE" >&2
+        return 1
     fi
-
-    ip link set "$IFACE" down 2>/dev/null || true
 
     echo "OK"
 }
@@ -96,9 +240,10 @@ case "$1" in
         stop
         ;;
     restart)
-        stop
-        sleep 1
-        start
+        stop && {
+            sleep 1
+            start
+        }
         ;;
     *)
         echo "Usage: $0 {start|stop|restart}"

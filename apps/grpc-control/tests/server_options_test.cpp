@@ -13,8 +13,8 @@ namespace
 
 bool rejects(const std::string& server, const std::vector<std::string>& options)
 {
-    std::vector<std::string> arguments = {server, "--backend", "/missing/backend.so", "--plugin", "/missing/plugin.so", "--source",
-            "simulated0"};
+    std::vector<std::string> arguments = {server, "--backend", "/missing/backend.so", "--plugin",
+            "/missing/plugin.so", "--source", "simulated0"};
     arguments.insert(arguments.end(), options.begin(), options.end());
     std::vector<char*> argv;
     argv.reserve(arguments.size() + 1U);
@@ -63,8 +63,7 @@ int main(int argc, char* argv[])
         return 2;
     }
     const std::string server = argv[1];
-    const std::vector<std::vector<std::string>> invalid = {
-            {"--media-mode", "rtp-jpeg"},
+    const std::vector<std::vector<std::string>> invalid = {{"--media-mode", "rtp-jpeg"},
             {"--media-mode", "rtp-jpeg", "--media-host", "not-an-ip", "--media-port", "5004"},
             {"--media-mode", "rtp-jpeg", "--media-host", "0.0.0.0", "--media-port", "5004"},
             {"--media-mode", "rtp-jpeg", "--media-host", "0.0.0.1", "--media-port", "5004"},
@@ -73,13 +72,13 @@ int main(int argc, char* argv[])
             {"--media-mode", "rtp-jpeg", "--media-host", "127.0.0.1", "--media-port", "0"},
             {"--media-mode", "rtp-jpeg", "--media-host", "127.0.0.1", "--media-port", "65536"},
             {"--media-mode", "rtp-jpeg", "--media-host", "127.0.0.1", "--media-port", "abc"},
-            {"--media-mode", "local", "--media-host", "127.0.0.1"},
-            {"--media-port", "5004"}};
+            {"--media-mode", "local", "--media-host", "127.0.0.1"}, {"--media-port", "5004"}};
     for (const auto& options : invalid)
     {
         if (!rejects(server, options))
         {
-            std::fprintf(stderr, "M7 server option test failed for invalid media configuration\n");
+            std::fprintf(
+                    stderr, "gRPC server option test failed for invalid media configuration\n");
             return 1;
         }
     }

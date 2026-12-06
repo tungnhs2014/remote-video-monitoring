@@ -34,12 +34,14 @@ camstream_camera_status_t camstream_camera_get_backend_name(
     return camera_core_get_backend_name(camera, buffer, buffer_size);
 }
 
-camstream_camera_status_t camstream_camera_get_backend_abi_version(camstream_camera* camera, uint32_t* abi_version)
+camstream_camera_status_t camstream_camera_get_backend_abi_version(
+        camstream_camera* camera, uint32_t* abi_version)
 {
     return camera_core_get_backend_abi_version(camera, abi_version);
 }
 
-camstream_camera_status_t camstream_camera_open(camstream_camera* camera, const char* source_identifier)
+camstream_camera_status_t camstream_camera_open(
+        camstream_camera* camera, const char* source_identifier)
 {
     return camera_core_open(camera, source_identifier);
 }
@@ -62,7 +64,8 @@ camstream_camera_status_t camstream_camera_get_stream_configuration(
 }
 
 camstream_camera_status_t camstream_camera_configure(camstream_camera* camera,
-        const camstream_camera_stream_config_v1* requested, camstream_camera_stream_config_v1* active)
+        const camstream_camera_stream_config_v1* requested,
+        camstream_camera_stream_config_v1* active)
 {
     return camera_core_configure(camera, requested, active);
 }
@@ -77,12 +80,14 @@ camstream_camera_status_t camstream_camera_wait_frame(camstream_camera* camera, 
     return camera_core_wait_frame(camera, timeout_ms);
 }
 
-camstream_camera_status_t camstream_camera_acquire_frame(camstream_camera* camera, camstream_camera_frame_v1* frame)
+camstream_camera_status_t camstream_camera_acquire_frame(
+        camstream_camera* camera, camstream_camera_frame_v1* frame)
 {
     return camera_core_acquire_frame(camera, frame);
 }
 
-camstream_camera_status_t camstream_camera_release_frame(camstream_camera* camera, uint64_t frame_token)
+camstream_camera_status_t camstream_camera_release_frame(
+        camstream_camera* camera, uint64_t frame_token)
 {
     return camera_core_release_frame(camera, frame_token);
 }
@@ -92,7 +97,8 @@ camstream_camera_status_t camstream_camera_stop(camstream_camera* camera)
     return camera_core_stop(camera);
 }
 
-camstream_camera_status_t camstream_camera_get_last_error(camstream_camera* camera, char* buffer, uint32_t buffer_size)
+camstream_camera_status_t camstream_camera_get_last_error(
+        camstream_camera* camera, char* buffer, uint32_t buffer_size)
 {
     return camera_core_get_last_error(camera, buffer, buffer_size);
 }

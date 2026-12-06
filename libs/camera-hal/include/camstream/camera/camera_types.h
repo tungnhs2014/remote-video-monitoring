@@ -16,9 +16,9 @@
 #define CAMSTREAM_CAMERA_MAX_SOURCE_ID_SIZE UINT32_C(128)
 #define CAMSTREAM_CAMERA_MAX_PLANES UINT32_C(4)
 
-#define CAMSTREAM_CAMERA_FOURCC(a, b, c, d)                                                                                                \
-    ((uint32_t)(uint8_t)(a) | ((uint32_t)(uint8_t)(b) << UINT32_C(8)) | ((uint32_t)(uint8_t)(c) << UINT32_C(16)) |                         \
-            ((uint32_t)(uint8_t)(d) << UINT32_C(24)))
+#define CAMSTREAM_CAMERA_FOURCC(a, b, c, d)                                                        \
+    ((uint32_t)(uint8_t)(a) | ((uint32_t)(uint8_t)(b) << UINT32_C(8)) |                            \
+            ((uint32_t)(uint8_t)(c) << UINT32_C(16)) | ((uint32_t)(uint8_t)(d) << UINT32_C(24)))
 
 #define CAMSTREAM_CAMERA_PIXEL_FORMAT_YUYV CAMSTREAM_CAMERA_FOURCC('Y', 'U', 'Y', 'V')
 

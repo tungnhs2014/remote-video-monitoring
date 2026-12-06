@@ -12,8 +12,8 @@ SET(CMAKE_CXX_EXTENSIONS OFF)
 INCLUDE(CTest)
 INCLUDE(GNUInstallDirs)
 
-OPTION(CAMSTREAM_M1_GSTREAMER_SMOKE "Build the M1 GStreamer/GObject dependency smoke test" ON)
-OPTION(CAMSTREAM_ENABLE_GRPC "Build the M6 gRPC control server and client" OFF)
+OPTION(CAMSTREAM_M1_GSTREAMER_SMOKE "Build the GStreamer/GObject dependency smoke test" ON)
+OPTION(CAMSTREAM_ENABLE_GRPC "Build the gRPC control server and client" OFF)
 
 # Build the shared C11 logger before its backend consumers.
 ADD_SUBDIRECTORY(libs/common)
@@ -26,8 +26,8 @@ ADD_SUBDIRECTORY(apps/camera-service)
 ADD_SUBDIRECTORY(apps/grpc-control)
 
 IF(BUILD_TESTING)
-    ADD_SUBDIRECTORY(tests/smoke)
+    ADD_SUBDIRECTORY(tests/build-compatibility)
     ADD_SUBDIRECTORY(tests/camera-hal)
-    ADD_SUBDIRECTORY(tests/m5)
-    ADD_SUBDIRECTORY(tests/m7)
+    ADD_SUBDIRECTORY(tests/camera-service)
+    ADD_SUBDIRECTORY(tests/network)
 ENDIF()

@@ -35,21 +35,5 @@
 /.agents/
 /.codex/
 
-# Internal project evidence and documentation
+# Private project references.
 /.local-reference/
-/SOURCE_EVIDENCE.md
-/docs/*
-!/docs/architecture.md
-!/docs/camera-subsystem.md
-!/docs/media-subsystem.md
-!/docs/control-subsystem.md
-!/docs/platform-integration.md
-!/docs/getting-started.md
-!/docs/verification.md
-!/docs/troubleshooting.md
-!/docs/architecture/
-/docs/architecture/*
-!/docs/architecture/system-contracts.md
-!/docs/engineering/
-/docs/engineering/*
-!/docs/engineering/project-conventions.md

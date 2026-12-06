@@ -4,9 +4,12 @@ package camstream.control.v1;
 
 service CameraControl
 {
+    // Read calls return the current local server view; GetCapabilities uses a temporary HAL session.
     rpc ListCameras(ListCamerasRequest) returns (ListCamerasReply);
     rpc GetCapabilities(CameraRequest) returns (GetCapabilitiesReply);
     rpc GetStatus(CameraRequest) returns (CameraStatus);
+    // Mutations require generation presence. A cancelled/lost reply can follow a committed operation;
+    // clients must query GetStatus before retrying with a new generation.
     rpc ConfigureCamera(ConfigureCameraRequest) returns (CameraStatus);
     rpc StartStream(TransitionRequest) returns (CameraStatus);
     rpc StopStream(TransitionRequest) returns (CameraStatus);
@@ -38,6 +41,7 @@ enum PixelFormat
 
 message FrameRate
 {
+    // Frames per second as numerator / denominator; both values must be positive.
     uint32 numerator = 1;
     uint32 denominator = 2;
 }
@@ -53,6 +57,7 @@ message StreamMode
 message GetCapabilitiesReply
 {
     string camera_id = 1;
+    // HAL-reported modes; listing does not prove later Configure or frame delivery.
     repeated StreamMode modes = 2;
     uint32 maximum_plane_count = 3;
 }
@@ -60,7 +65,9 @@ message GetCapabilitiesReply
 message ConfigureCameraRequest
 {
     string camera_id = 1;
+    // Desired mode. The returned active mode is the backend-confirmed result and may differ.
     StreamMode requested = 2;
+    // Presence is mandatory even when the expected generation is zero.
     oneof generation_precondition
     {
         uint64 expected_generation = 3;
@@ -70,6 +77,7 @@ message ConfigureCameraRequest
 message TransitionRequest
 {
     string camera_id = 1;
+    // Presence is mandatory for StartStream and StopStream, including generation zero.
     oneof generation_precondition
     {
         uint64 expected_generation = 2;
@@ -98,6 +106,7 @@ message LastOperation
 {
     CameraOperation operation = 1;
     bool success = 2;
+    // HAL-compatible service outcome; controller/validation failures may be mapped to this status.
     int32 hal_status = 3;
     string error = 4;
 }
@@ -105,12 +114,18 @@ message LastOperation
 message CameraStatus
 {
     string camera_id = 1;
+    // Authoritative local session state. FAULTED may retain resources for safe cleanup.
     CameraState state = 2;
+    // Present only when populated by the service; active is backend-confirmed.
     StreamMode requested = 3;
     StreamMode active = 4;
+    // Process-local state generation, incremented on state change; not a persistent session ID.
     uint64 generation = 5;
+    // Local sender-side pipeline count, not receiver-decoded frames or receiver FPS.
     uint64 local_pipeline_frames = 6;
+    // Last attempted service operation and its outcome; separate from current state.
     LastOperation last_operation = 7;
     string last_error = 8;
+    // True only when the service reports Streaming; it is not a receiver-delivery claim.
     bool stream_active = 9;
 }

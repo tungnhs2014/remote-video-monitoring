@@ -20,13 +20,25 @@ typedef enum camstream_log_level
     CAMSTREAM_LOG_DEBUG
 } camstream_log_level;
 
+#if defined(__GNUC__) || defined(__clang__)
+#define CAMSTREAM_LOG_PRINTF_CHECK __attribute__((format(printf, 3, 4)))
+#else
+#define CAMSTREAM_LOG_PRINTF_CHECK
+#endif
+
 /** @brief Writes a module-tagged printf-style diagnostic to standard error.
  * module and format must be valid strings. Each record begins with
  * "camstream-<module> <LEVEL>: mono_ms=<milliseconds|unavailable> ".
  * The clock is monotonic, not wall time. Cooperating stdio writers cannot
  * interleave within a record, and the caller's errno is preserved.
+ * @param[in] module Short, non-NULL module tag used in the record prefix.
+ * @param[in] level Severity rendered as ERROR, WARN, INFO or DEBUG.
+ * @param[in] format Non-NULL printf-compatible format followed by matching arguments.
  */
-void camstream_log_write(const char* module, camstream_log_level level, const char* format, ...);
+void camstream_log_write(const char* module, camstream_log_level level, const char* format, ...)
+        CAMSTREAM_LOG_PRINTF_CHECK;
+
+#undef CAMSTREAM_LOG_PRINTF_CHECK
 
 // clang-format on
 #ifdef __cplusplus

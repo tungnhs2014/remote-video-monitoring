@@ -20,7 +20,8 @@
 extern int camstream_test_v4l2_open(const char* path, int flags);
 extern int camstream_test_v4l2_ioctl(int fd, unsigned long request, void* argument);
 extern int camstream_test_v4l2_close(int fd);
-extern void* camstream_test_v4l2_mmap(size_t length, int protection, int flags, int fd, off_t offset);
+extern void* camstream_test_v4l2_mmap(
+        size_t length, int protection, int flags, int fd, off_t offset);
 extern int camstream_test_v4l2_munmap(void* address, size_t length);
 extern int camstream_test_v4l2_poll(struct pollfd* descriptor, int timeout_ms);
 #endif
@@ -94,8 +95,8 @@ bool v4l2_valid_header(uint32_t abi_version, uint32_t struct_size, size_t minimu
     return abi_version == CAMSTREAM_CAMERA_ABI_VERSION_V1 && struct_size >= minimum_size;
 }
 
-static camstream_camera_status_t set_error_parts(
-        camstream_camera_instance* camera, camstream_camera_status_t status, const char* prefix, const char* suffix)
+static camstream_camera_status_t set_error_parts(camstream_camera_instance* camera,
+        camstream_camera_status_t status, const char* prefix, const char* suffix)
 {
     if (camera == NULL)
     {
@@ -127,8 +128,8 @@ camstream_camera_status_t v4l2_set_error(
     return set_error_parts(camera, status, message, "");
 }
 
-camstream_camera_status_t v4l2_set_errno_status(
-        camstream_camera_instance* camera, camstream_camera_status_t status, const char* operation, int error_number)
+camstream_camera_status_t v4l2_set_errno_status(camstream_camera_instance* camera,
+        camstream_camera_status_t status, const char* operation, int error_number)
 {
     const char* reason = strerror(error_number);
     if (reason == NULL)
@@ -162,11 +163,12 @@ camstream_camera_status_t v4l2_set_errno_status(
 camstream_camera_status_t v4l2_set_errno_error(
         camstream_camera_instance* camera, const char* operation, int error_number)
 {
-    return v4l2_set_errno_status(camera, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, operation, error_number);
+    return v4l2_set_errno_status(
+            camera, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, operation, error_number);
 }
 
-void v4l2_append_errno_detail(
-        camstream_camera_instance* camera, const char* phase, const char* operation, int error_number)
+void v4l2_append_errno_detail(camstream_camera_instance* camera, const char* phase,
+        const char* operation, int error_number)
 {
     char detail[192];
     const char* reason = strerror(error_number);
@@ -174,10 +176,12 @@ void v4l2_append_errno_detail(
     {
         reason = "unknown error";
     }
-    const int written = snprintf(detail, sizeof(detail), "; %s %s failed: %s", phase, operation, reason);
+    const int written =
+            snprintf(detail, sizeof(detail), "; %s %s failed: %s", phase, operation, reason);
     if (written > 0)
     {
-        const char* original = camera->last_error != NULL ? camera->last_error : "V4L2 cleanup failed";
+        const char* original =
+                camera->last_error != NULL ? camera->last_error : "V4L2 cleanup failed";
         (void)set_error_parts(camera, CAMSTREAM_CAMERA_STATUS_OK, original, detail);
     }
 }
@@ -225,6 +229,9 @@ camstream_camera_status_t v4l2_create(camstream_camera_instance** instance)
     return CAMSTREAM_CAMERA_STATUS_OK;
 }
 
+/** Best-effort final cleanup after HAL callbacks cease. Destroy never promises checked recovery;
+ * failures are logged while the instance and its remaining userspace metadata are reclaimed.
+ */
 void v4l2_destroy(camstream_camera_instance* camera)
 {
     if (camera == NULL)
@@ -237,7 +244,8 @@ void v4l2_destroy(camstream_camera_instance* camera)
         if (camera->streamoff_required && v4l2_streamoff_device(camera->fd) == -1)
         {
             const int error_number = errno;
-            CAM_LOGW("destroy VIDIOC_STREAMOFF: errno=%d (%s)", error_number, strerror(error_number));
+            CAM_LOGW("destroy VIDIOC_STREAMOFF: errno=%d (%s)", error_number,
+                    strerror(error_number));
             if (v4l2_close_device(camera->fd) == -1)
             {
                 const int close_error = errno;
@@ -250,7 +258,8 @@ void v4l2_destroy(camstream_camera_instance* camera)
                 v4l2_release_requested_buffers(camera->fd) == -1)
         {
             const int error_number = errno;
-            CAM_LOGW("destroy VIDIOC_REQBUFS(count=0): errno=%d (%s)", error_number, strerror(error_number));
+            CAM_LOGW("destroy VIDIOC_REQBUFS(count=0): errno=%d (%s)", error_number,
+                    strerror(error_number));
         }
         if (!descriptor_closed && v4l2_close_device(camera->fd) == -1)
         {
@@ -263,20 +272,25 @@ void v4l2_destroy(camstream_camera_instance* camera)
     free(camera);
 }
 
-camstream_camera_status_t v4l2_open(camstream_camera_instance* camera, const char* source_identifier)
+camstream_camera_status_t v4l2_open(
+        camstream_camera_instance* camera, const char* source_identifier)
 {
     if (camera == NULL || source_identifier == NULL || source_identifier[0] == '\0')
     {
-        return v4l2_set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT, "open requires a source identifier");
+        return v4l2_set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT,
+                "open requires a source identifier");
     }
     if (camera->fd >= 0)
     {
-        return v4l2_set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "open requires a closed V4L2 instance");
+        return v4l2_set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE,
+                "open requires a closed V4L2 instance");
     }
-    const size_t source_length = v4l2_bounded_length(source_identifier, CAMSTREAM_CAMERA_MAX_SOURCE_ID_SIZE);
+    const size_t source_length =
+            v4l2_bounded_length(source_identifier, CAMSTREAM_CAMERA_MAX_SOURCE_ID_SIZE);
     if (source_length == 0U || source_length >= CAMSTREAM_CAMERA_MAX_SOURCE_ID_SIZE)
     {
-        return v4l2_set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT, "source identifier is not bounded");
+        return v4l2_set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT,
+                "source identifier is not bounded");
     }
 
     const int fd = v4l2_open_device(source_identifier);
@@ -296,17 +310,19 @@ camstream_camera_status_t v4l2_open(camstream_camera_instance* camera, const cha
         goto failed;
     }
 
-    const uint32_t effective_caps =
-            (capability.capabilities & V4L2_CAP_DEVICE_CAPS) != 0U ? capability.device_caps : capability.capabilities;
+    const uint32_t effective_caps = (capability.capabilities & V4L2_CAP_DEVICE_CAPS) != 0U
+                                            ? capability.device_caps
+                                            : capability.capabilities;
     if ((effective_caps & V4L2_CAP_VIDEO_CAPTURE) == 0U)
     {
-        status = v4l2_set_error(
-                camera, CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED, "device does not support single-planar video capture");
+        status = v4l2_set_error(camera, CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED,
+                "device does not support single-planar video capture");
         goto failed;
     }
     if ((effective_caps & V4L2_CAP_STREAMING) == 0U)
     {
-        status = v4l2_set_error(camera, CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED, "device does not support streaming I/O");
+        status = v4l2_set_error(camera, CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED,
+                "device does not support streaming I/O");
         goto failed;
     }
 
@@ -327,6 +343,9 @@ failed:
     return status;
 }
 
+/** Checked close retains fd and mapping ownership when STREAMOFF or munmap fails. Once close(2)
+ * is attempted, its descriptor number cannot safely be retained for retry even on an error.
+ */
 camstream_camera_status_t v4l2_close(camstream_camera_instance* camera)
 {
     if (camera == NULL)
@@ -342,7 +361,8 @@ camstream_camera_status_t v4l2_close(camstream_camera_instance* camera)
 
     if (camera->streaming)
     {
-        return v4l2_set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "close requires Stop and released frames");
+        return v4l2_set_error(camera, CAMSTREAM_CAMERA_STATUS_INVALID_STATE,
+                "close requires Stop and released frames");
     }
     if (camera->streamoff_required)
     {
@@ -389,7 +409,8 @@ camstream_camera_status_t v4l2_close(camstream_camera_instance* camera)
     return CAMSTREAM_CAMERA_STATUS_OK;
 }
 
-camstream_camera_status_t v4l2_get_last_error(camstream_camera_instance* camera, char* buffer, uint32_t buffer_size)
+camstream_camera_status_t v4l2_get_last_error(
+        camstream_camera_instance* camera, char* buffer, uint32_t buffer_size)
 {
     if (camera == NULL || buffer == NULL || buffer_size == 0U)
     {

@@ -9,7 +9,7 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    GstElement* pipeline = gst_pipeline_new("m1-dependency-smoke");
+    GstElement* pipeline = gst_pipeline_new("gstreamer-dependency-smoke");
     if (pipeline == NULL)
     {
         return 1;

@@ -11,11 +11,85 @@ These rules describe the current implementation. Owner-approved interfaces and t
 | Controller, Service and gRPC | C++17 | Pipeline/session state and application serialization |
 | Linux kernel | Kernel style | Separate from RVM userspace formatting |
 
-Public headers state consumer-facing contracts; private state stays under module `src/`. The HAL facade forwards public calls, Core owns camera state/tokens/rollback, Runtime owns binding/references, and V4L2 Device/Config/Stream split by resources. Use `camstream_camera_*` for public HAL operations, `camera_*` for backend callbacks and `v4l2_*` for backend helpers. Do not rename ABI or protobuf fields for style.
+Public headers state consumer-facing contracts; private state stays under module `src/`. Install only
+intended public headers. The HAL facade forwards public calls, Core owns camera state/tokens/rollback,
+Runtime owns binding/references, and V4L2 Device/Config/Stream split by resources. Keep includes at the
+narrowest required boundary; include a type's defining header rather than relying on accidental
+transitive includes. Put public constants and types beside their public contract, and private state and
+test seams beside their owner. Group functions by responsibility and lifecycle so acquisition and its
+cleanup can be reviewed together.
 
-Keep functions focused on coherent work, separate processing sections with blank lines and document non-obvious ownership or cleanup decisions. Split only when a helper has a real responsibility. Selective Doxygen covers public API lifetime, thread-safety and error contracts. Preserve approved behavior and avoid duplicate owners, extra frameworks or abstractions without a requirement.
+## Naming and source organization
 
-The repository `.clang-format` targets Allman braces, four-space indentation, eight-space continuation, grouped long signatures and approximately 140 columns with clang-format 14. Conditional `extern "C"` blocks have a scoped formatter exclusion and require visual review. Keep CMake target/dependency/install groups readable; Buildroot Makefiles and SysV shell follow their own conventions. Formatting must not change cleanup or logic.
+Keep the established `camstream_camera_*` public C names, `camera_*` backend callbacks and `v4l2_*`
+private helpers. Internal C helpers name the action or invariant they enforce; C++ class and method
+names follow their existing interface, with `snake_case_` for private members. Use existing uppercase
+macro/constant conventions and do not rename ABI or protobuf fields for style. Boolean names should
+state the condition or intent (`module_loaded_`, `stop_intent`), while resource and lock names identify
+what they own or serialize. Put units in names when ambiguous (`timeout_ms`, `frame_count`), and
+distinguish HAL public tokens from backend-private tokens. Test names should identify the operation and
+failure being exercised rather than a historical milestone.
+
+Keep functions focused on coherent work, separate processing sections with blank lines and document
+non-obvious ownership or cleanup decisions. Split only when a helper has a real responsibility.
+Preserve approved behavior and avoid duplicate owners, extra frameworks or abstractions without a
+requirement.
+
+## Interface and implementation comments
+
+Use selective, accurate English Doxygen on public APIs. Document purpose (`@brief`), applicable
+`@param[in]`, `@param[out]` or `@param[in,out]`, required caller initialization, `@return` status,
+output validity on failure, ownership and lifetime, thread serialization, callback restrictions and
+numeric units/bounds when they affect correct use. Document public data members by contract rather
+than repeating their names. A private cross-file declaration needs a concise reservation, lock or
+ownership invariant when reordering a call could break cleanup; trivial private declarations need no
+public-style parameter list. Put shared invariants near the owning state type and local reasons beside
+the branch they explain. Avoid duplicating header contracts at definitions or narrating obvious code.
+
+For example, an acquire output with a caller-initialized ABI header is `@param[in,out]`, not merely an
+output pointer. Explain which header fields the caller sets and whether a failed call publishes a
+token. For a private create reservation, state when the reservation is committed or canceled and why
+a partial instance must be destroyed first.
+
+The repository [`.clang-format`](../../.clang-format) uses clang-format 14, Allman braces, four-space indentation, eight-space continuation and a **100-column target**. Keep a short signature on one line; wrap a long signature into a few readable lines without forcing one parameter per line. Preserve meaningful property/type/value grouping in long GStreamer variadic calls, using a narrowly scoped formatter exclusion only when clang-format cannot retain it. The column target is a readability guide for literals or declarations that become worse when broken. Conditional `extern "C"` blocks have a scoped formatter exclusion and require visual review. Keep CMake target/dependency/install groups readable; Buildroot Makefiles and SysV shell follow their own conventions. Formatting must not change cleanup or logic.
+
+Separate input/state validation, acquisition, configuration, main work, synchronization, rollback,
+cleanup, protected-state updates and result finalization where the phase changes. Keep an operation
+beside its immediate error check; add a blank line when it helps a reviewer see a new phase, not after
+every condition. Use named intermediate results and semantic guards to simplify dense predicates or
+nested ternaries. Keep cleanup in reverse ownership order and preserve the primary failure while
+reporting cleanup failures. A helper should own a coherent responsibility rather than merely reduce
+line count. Avoid mass renaming of stable interfaces. For example, the [source binding](../../plugins/camstreamsrc/src/camstreamsrc.c) distinguishes null-unbind from an invalid nonnull camera explicitly:
+
+```c
+if (camera == NULL && active != NULL)
+{
+    return FALSE;
+}
+if (camera != NULL && (active == NULL || !valid_active(active)))
+{
+    return FALSE;
+}
+```
+
+In the [controller](../../libs/gstreamer-controller/src/gstreamer_controller.cpp), long `g_object_set()` calls keep each property beside its value so a reviewer can check the queue limit and drop policy:
+
+```cpp
+g_object_set(queue_,
+        "max-size-buffers", maximum_queued_frames,
+        "max-size-bytes", 0U,
+        "max-size-time", G_GUINT64_CONSTANT(0),
+        "leaky", queue_leak_oldest,
+        nullptr);
+```
+
+Keep public C headers self-contained for C11 and C++17 consumers. The 19 default CTest entries are
+organized under `tests/build-compatibility/`, `tests/camera-hal/`, `tests/camera-service/`,
+`tests/network/` and component-local tests; see [verification](../verification.md) for registration
+and optional diagnostics. A test should name the failing stage and clean up what it acquired. CMake
+groups target creation, compile settings, dependencies and installation without hiding dependencies
+behind extra abstractions; board scripts check required preparation and cleanup commands and never
+report success after a required cleanup failure. Keep Linux kernel style separate from userspace rules.
 
 ## C11 and ABI
 

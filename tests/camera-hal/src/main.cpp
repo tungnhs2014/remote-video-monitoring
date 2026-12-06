@@ -58,12 +58,13 @@ void require(bool condition, const char* failure)
     }
 }
 
-void require_status(camstream_camera_status_t actual, camstream_camera_status_t expected, const char* operation)
+void require_status(
+        camstream_camera_status_t actual, camstream_camera_status_t expected, const char* operation)
 {
     if (actual != expected)
     {
-        throw std::runtime_error(std::string(operation) + " returned status " + std::to_string(actual) + ", expected " +
-                                 std::to_string(expected));
+        throw std::runtime_error(std::string(operation) + " returned status " +
+                                 std::to_string(actual) + ", expected " + std::to_string(expected));
     }
 }
 
@@ -83,25 +84,29 @@ void initialize_frame(camstream_camera_frame_v1& frame) noexcept
 
 void prepare(camstream_camera* camera)
 {
-    require_status(camstream_camera_open(camera, kSimulatedSourceIdentifier), CAMSTREAM_CAMERA_STATUS_OK, "open");
+    require_status(camstream_camera_open(camera, kSimulatedSourceIdentifier),
+            CAMSTREAM_CAMERA_STATUS_OK, "open");
 
     camstream_camera_capabilities_v1 capabilities{};
     capabilities.abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1;
     capabilities.struct_size = sizeof(capabilities);
-    require_status(
-            camstream_camera_get_capabilities(camera, &capabilities), CAMSTREAM_CAMERA_STATUS_OK, "get capabilities");
-    require(capabilities.stream_config_count > 0U, "simulated backend reported no stream configurations");
+    require_status(camstream_camera_get_capabilities(camera, &capabilities),
+            CAMSTREAM_CAMERA_STATUS_OK, "get capabilities");
+    require(capabilities.stream_config_count > 0U,
+            "simulated backend reported no stream configurations");
 
     camstream_camera_stream_config_v1 supported{};
     initialize_configuration(supported);
-    require_status(camstream_camera_get_stream_configuration(camera, 0U, &supported), CAMSTREAM_CAMERA_STATUS_OK,
-            "get stream configuration");
+    require_status(camstream_camera_get_stream_configuration(camera, 0U, &supported),
+            CAMSTREAM_CAMERA_STATUS_OK, "get stream configuration");
 
     camstream_camera_stream_config_v1 active{};
     initialize_configuration(active);
-    require_status(camstream_camera_configure(camera, &supported, &active), CAMSTREAM_CAMERA_STATUS_OK, "configure");
+    require_status(camstream_camera_configure(camera, &supported, &active),
+            CAMSTREAM_CAMERA_STATUS_OK, "configure");
     require_status(camstream_camera_start(camera), CAMSTREAM_CAMERA_STATUS_OK, "start");
-    require_status(camstream_camera_wait_frame(camera, 0U), CAMSTREAM_CAMERA_STATUS_OK, "wait frame");
+    require_status(
+            camstream_camera_wait_frame(camera, 0U), CAMSTREAM_CAMERA_STATUS_OK, "wait frame");
 }
 
 void finish(camstream_camera* camera)
@@ -117,25 +122,30 @@ class DirectHalProbe final
     {
         try
         {
-            require_status(camstream_camera_hal_load_backend(backend_path.c_str()), CAMSTREAM_CAMERA_STATUS_OK,
-                    "load simulated backend");
+            require_status(camstream_camera_hal_load_backend(backend_path.c_str()),
+                    CAMSTREAM_CAMERA_STATUS_OK, "load simulated backend");
             backend_loaded = true;
 
             require_status(camstream_camera_hal_load_backend(different_backend_path.c_str()),
                     CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "load different active backend");
-            require_status(camstream_camera_create(&camera_a), CAMSTREAM_CAMERA_STATUS_OK, "create camera A");
+            require_status(camstream_camera_create(&camera_a), CAMSTREAM_CAMERA_STATUS_OK,
+                    "create camera A");
             require(camera_a != nullptr, "create camera A returned null");
-            require_status(camstream_camera_create(&camera_b), CAMSTREAM_CAMERA_STATUS_OK, "create camera B");
+            require_status(camstream_camera_create(&camera_b), CAMSTREAM_CAMERA_STATUS_OK,
+                    "create camera B");
             require(camera_b != nullptr, "create camera B returned null");
 
             char backend_name[32]{};
             std::uint32_t abi_version = 0U;
-            require_status(camstream_camera_get_backend_name(camera_a, backend_name, sizeof(backend_name)),
+            require_status(
+                    camstream_camera_get_backend_name(camera_a, backend_name, sizeof(backend_name)),
                     CAMSTREAM_CAMERA_STATUS_OK, "get backend name");
-            require(std::string(backend_name) == "simulated", "unexpected constructor-registered backend identity");
-            require_status(camstream_camera_get_backend_abi_version(camera_a, &abi_version), CAMSTREAM_CAMERA_STATUS_OK,
-                    "get backend ABI version");
-            require(abi_version == CAMSTREAM_CAMERA_BACKEND_ABI_VERSION_V2, "simulated backend SPI version mismatch");
+            require(std::string(backend_name) == "simulated",
+                    "unexpected constructor-registered backend identity");
+            require_status(camstream_camera_get_backend_abi_version(camera_a, &abi_version),
+                    CAMSTREAM_CAMERA_STATUS_OK, "get backend ABI version");
+            require(abi_version == CAMSTREAM_CAMERA_BACKEND_ABI_VERSION_V2,
+                    "simulated backend SPI version mismatch");
         }
         catch (...)
         {
@@ -163,26 +173,27 @@ class DirectHalProbe final
         camstream_camera_frame_v1 frame_b{};
         initialize_frame(frame_a);
         initialize_frame(frame_b);
-        require_status(
-                camstream_camera_acquire_frame(camera_a, &frame_a), CAMSTREAM_CAMERA_STATUS_OK, "acquire frame A");
-        require_status(
-                camstream_camera_acquire_frame(camera_b, &frame_b), CAMSTREAM_CAMERA_STATUS_OK, "acquire frame B");
+        require_status(camstream_camera_acquire_frame(camera_a, &frame_a),
+                CAMSTREAM_CAMERA_STATUS_OK, "acquire frame A");
+        require_status(camstream_camera_acquire_frame(camera_b, &frame_b),
+                CAMSTREAM_CAMERA_STATUS_OK, "acquire frame B");
         require(frame_a.frame_token != 0U, "frame A token is zero");
         require(frame_b.frame_token != 0U, "frame B token is zero");
-        require(frame_a.frame_token != frame_b.frame_token, "HAL frame tokens are not camera-unique");
+        require(frame_a.frame_token != frame_b.frame_token,
+                "HAL frame tokens are not camera-unique");
 
         require_status(camstream_camera_stop(camera_a), CAMSTREAM_CAMERA_STATUS_INVALID_STATE,
                 "reject stop with an outstanding frame");
-        require_status(
-                camstream_camera_close(camera_a), CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "reject close while started");
+        require_status(camstream_camera_close(camera_a), CAMSTREAM_CAMERA_STATUS_INVALID_STATE,
+                "reject close while started");
         require_status(camstream_camera_release_frame(camera_b, frame_a.frame_token),
                 CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT, "reject cross-camera release");
-        require_status(camstream_camera_release_frame(camera_a, frame_a.frame_token), CAMSTREAM_CAMERA_STATUS_OK,
-                "release frame A");
+        require_status(camstream_camera_release_frame(camera_a, frame_a.frame_token),
+                CAMSTREAM_CAMERA_STATUS_OK, "release frame A");
         require_status(camstream_camera_release_frame(camera_a, frame_a.frame_token),
                 CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT, "reject stale frame A token");
-        require_status(camstream_camera_release_frame(camera_b, frame_b.frame_token), CAMSTREAM_CAMERA_STATUS_OK,
-                "release frame B");
+        require_status(camstream_camera_release_frame(camera_b, frame_b.frame_token),
+                CAMSTREAM_CAMERA_STATUS_OK, "release frame B");
         finish(camera_a);
         finish(camera_b);
 
@@ -209,52 +220,60 @@ class DirectHalProbe final
     bool backend_loaded = false;
 };
 
-void test_failed_load_recovery(const std::string& missing_registration_path, const std::string& invalid_descriptor_path,
-        const std::string& duplicate_registration_path, const std::string& simulated_backend_path)
+void test_failed_load_recovery(const std::string& missing_registration_path,
+        const std::string& invalid_descriptor_path, const std::string& duplicate_registration_path,
+        const std::string& simulated_backend_path)
 {
-    require(camstream_camera_hal_load_backend("/camstream/does-not-exist.so") != CAMSTREAM_CAMERA_STATUS_OK,
+    require(camstream_camera_hal_load_backend("/camstream/does-not-exist.so") !=
+                    CAMSTREAM_CAMERA_STATUS_OK,
             "nonexistent backend path was accepted");
-    require(camstream_camera_hal_load_backend(missing_registration_path.c_str()) != CAMSTREAM_CAMERA_STATUS_OK,
+    require(camstream_camera_hal_load_backend(missing_registration_path.c_str()) !=
+                    CAMSTREAM_CAMERA_STATUS_OK,
             "backend without constructor registration was accepted");
-    require(camstream_camera_hal_load_backend(invalid_descriptor_path.c_str()) != CAMSTREAM_CAMERA_STATUS_OK,
+    require(camstream_camera_hal_load_backend(invalid_descriptor_path.c_str()) !=
+                    CAMSTREAM_CAMERA_STATUS_OK,
             "backend with invalid descriptor was accepted");
     require_status(camstream_camera_hal_load_backend(duplicate_registration_path.c_str()),
             CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "duplicate constructor registration");
 
-    require_status(camstream_camera_hal_load_backend(simulated_backend_path.c_str()), CAMSTREAM_CAMERA_STATUS_OK,
-            "load simulated backend after failures");
+    require_status(camstream_camera_hal_load_backend(simulated_backend_path.c_str()),
+            CAMSTREAM_CAMERA_STATUS_OK, "load simulated backend after failures");
     camstream_camera* recovered = nullptr;
-    require_status(camstream_camera_create(&recovered), CAMSTREAM_CAMERA_STATUS_OK, "create recovered camera");
+    require_status(camstream_camera_create(&recovered), CAMSTREAM_CAMERA_STATUS_OK,
+            "create recovered camera");
     require(recovered != nullptr, "recovered camera is null");
     char backend_name[32]{};
     require_status(camstream_camera_get_backend_name(recovered, backend_name, sizeof(backend_name)),
             CAMSTREAM_CAMERA_STATUS_OK, "get recovered backend name");
-    require(std::string(backend_name) == "simulated", "HAL runtime did not recover after failed backend loads");
+    require(std::string(backend_name) == "simulated",
+            "HAL runtime did not recover after failed backend loads");
     camstream_camera_destroy(recovered);
-    require_status(camstream_camera_hal_unload_backend(), CAMSTREAM_CAMERA_STATUS_OK, "unload recovered backend");
+    require_status(camstream_camera_hal_unload_backend(), CAMSTREAM_CAMERA_STATUS_OK,
+            "unload recovered backend");
 }
 
 void test_binding_rejection(int argc, char* argv[])
 {
     camstream_camera_binding_v2* slot = nullptr;
-    require_status(camstream_camera_hal_get_binding_slot_v2(
-                           &slot, sizeof(camstream_camera_binding_v2), sizeof(camstream_camera_ops_v2)),
+    require_status(camstream_camera_hal_get_binding_slot_v2(&slot,
+                           sizeof(camstream_camera_binding_v2), sizeof(camstream_camera_ops_v2)),
             CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "reject binding claim outside Loading");
     require(slot == nullptr, "outside-Loading claim returned a binding slot");
 
-    constexpr camstream_camera_status_t expected_statuses[] = {CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT,
+    constexpr camstream_camera_status_t expected_statuses[] = {
             CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT, CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT,
-            CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED, CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED,
-            CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR};
-    constexpr const char* expected_errors[] = {"missing mandatory callback", "binding size", "operation table",
-            "SPI version", "slot sizes", "camstream_camera_hal_register_backend_v1"};
+            CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT, CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED,
+            CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR};
+    constexpr const char* expected_errors[] = {"missing mandatory callback", "binding size",
+            "operation table", "SPI version", "slot sizes",
+            "camstream_camera_hal_register_backend_v1"};
     for (int index = 6; index < argc; ++index)
     {
         require_status(camstream_camera_hal_load_backend(argv[index]), expected_statuses[index - 6],
                 "reject malformed or legacy backend binding");
         char diagnostic[256]{};
-        require_status(camstream_camera_hal_get_last_error(diagnostic, sizeof(diagnostic)), CAMSTREAM_CAMERA_STATUS_OK,
-                "copy failed binding diagnostic");
+        require_status(camstream_camera_hal_get_last_error(diagnostic, sizeof(diagnostic)),
+                CAMSTREAM_CAMERA_STATUS_OK, "copy failed binding diagnostic");
         require(std::string(diagnostic).find(expected_errors[index - 6]) != std::string::npos,
                 "failed binding diagnostic omitted its cause");
         camstream_camera* camera = nullptr;
@@ -266,26 +285,29 @@ void test_binding_rejection(int argc, char* argv[])
 
 void test_destroy_before_unload(const std::string& backend_path)
 {
-    require_status(camstream_camera_hal_load_backend(backend_path.c_str()), CAMSTREAM_CAMERA_STATUS_OK,
-            "load backend for unload ordering");
+    require_status(camstream_camera_hal_load_backend(backend_path.c_str()),
+            CAMSTREAM_CAMERA_STATUS_OK, "load backend for unload ordering");
     camstream_camera* camera = nullptr;
-    require_status(camstream_camera_create(&camera), CAMSTREAM_CAMERA_STATUS_OK, "create camera for unload ordering");
+    require_status(camstream_camera_create(&camera), CAMSTREAM_CAMERA_STATUS_OK,
+            "create camera for unload ordering");
     require_status(camstream_camera_hal_unload_backend(), CAMSTREAM_CAMERA_STATUS_INVALID_STATE,
             "reject unload before camera destruction");
     camstream_camera_destroy(camera);
-    require_status(
-            camstream_camera_hal_unload_backend(), CAMSTREAM_CAMERA_STATUS_OK, "unload after camera destruction");
-    require_status(camstream_camera_hal_load_backend(backend_path.c_str()), CAMSTREAM_CAMERA_STATUS_OK,
-            "reload backend after final unload");
-    require_status(camstream_camera_hal_unload_backend(), CAMSTREAM_CAMERA_STATUS_OK, "second normal final unload");
+    require_status(camstream_camera_hal_unload_backend(), CAMSTREAM_CAMERA_STATUS_OK,
+            "unload after camera destruction");
+    require_status(camstream_camera_hal_load_backend(backend_path.c_str()),
+            CAMSTREAM_CAMERA_STATUS_OK, "reload backend after final unload");
+    require_status(camstream_camera_hal_unload_backend(), CAMSTREAM_CAMERA_STATUS_OK,
+            "second normal final unload");
 }
 
 void test_destroy_with_outstanding_frame_allows_cleanup(const std::string& backend_path)
 {
-    require_status(camstream_camera_hal_load_backend(backend_path.c_str()), CAMSTREAM_CAMERA_STATUS_OK,
-            "load backend for destroy cleanup");
+    require_status(camstream_camera_hal_load_backend(backend_path.c_str()),
+            CAMSTREAM_CAMERA_STATUS_OK, "load backend for destroy cleanup");
     camstream_camera* camera = nullptr;
-    require_status(camstream_camera_create(&camera), CAMSTREAM_CAMERA_STATUS_OK, "create camera for destroy cleanup");
+    require_status(camstream_camera_create(&camera), CAMSTREAM_CAMERA_STATUS_OK,
+            "create camera for destroy cleanup");
     prepare(camera);
 
     camstream_camera_frame_v1 frame{};
@@ -301,12 +323,13 @@ void test_create_reservation(const std::string& backend_path, bool create_fails)
 {
     reset_blocking_create(create_fails);
     blocking_destroy_count = 0;
-    require_status(camstream_camera_hal_load_backend(backend_path.c_str()), CAMSTREAM_CAMERA_STATUS_OK,
-            "load blocking-create backend");
+    require_status(camstream_camera_hal_load_backend(backend_path.c_str()),
+            CAMSTREAM_CAMERA_STATUS_OK, "load blocking-create backend");
 
     camstream_camera* camera = nullptr;
     camstream_camera_status_t create_status = CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR;
-    std::thread create_thread([&camera, &create_status] { create_status = camstream_camera_create(&camera); });
+    std::thread create_thread(
+            [&camera, &create_status] { create_status = camstream_camera_create(&camera); });
 
     const bool create_entered = wait_for_blocking_create();
     camstream_camera_status_t unload_status = CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR;
@@ -318,12 +341,13 @@ void test_create_reservation(const std::string& backend_path, bool create_fails)
     create_thread.join();
 
     require(create_entered, "blocking backend create callback was not entered");
-    require_status(
-            unload_status, CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "reject unload while backend create is reserved");
+    require_status(unload_status, CAMSTREAM_CAMERA_STATUS_INVALID_STATE,
+            "reject unload while backend create is reserved");
 
     if (create_fails)
     {
-        require_status(create_status, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, "blocked backend create failure");
+        require_status(create_status, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR,
+                "blocked backend create failure");
         require(camera == nullptr, "failed blocked create returned a camera");
     }
     else
@@ -333,7 +357,8 @@ void test_create_reservation(const std::string& backend_path, bool create_fails)
         camstream_camera_destroy(camera);
     }
 
-    require(blocking_destroy_count == 1, "partial or successful backend instance was not destroyed exactly once");
+    require(blocking_destroy_count == 1,
+            "partial or successful backend instance was not destroyed exactly once");
     require_status(camstream_camera_hal_unload_backend(), CAMSTREAM_CAMERA_STATUS_OK,
             "unload after blocked create resolution");
 }
@@ -345,7 +370,8 @@ extern "C" int camstream_test_blocking_backend_enter_and_wait(void)
     std::unique_lock<std::mutex> lock(blocking_create_control.mutex);
     blocking_create_control.create_entered = true;
     blocking_create_control.state_changed.notify_all();
-    blocking_create_control.state_changed.wait(lock, [] { return blocking_create_control.create_released; });
+    blocking_create_control.state_changed.wait(
+            lock, [] { return blocking_create_control.create_released; });
     return blocking_create_control.create_fails ? 1 : 0;
 }
 
@@ -361,7 +387,8 @@ int main(int argc, char* argv[])
         std::cerr << "Usage: camstream-camera-hal-regression-tests <simulated-backend-path> "
                      "<no-registration-backend-path> <invalid-descriptor-backend-path> "
                      "<duplicate-registration-backend-path> <blocking-create-backend-path> "
-                     "<missing-callback> <small-binding> <small-ops> <incomplete> <capacity-mismatch> <legacy-v1>\n";
+                     "<missing-callback> <small-binding> <small-ops> <incomplete> "
+                     "<capacity-mismatch> <legacy-v1>\n";
         return 2;
     }
 
@@ -373,8 +400,8 @@ int main(int argc, char* argv[])
         const std::string duplicate_registration_path(argv[4]);
         const std::string blocking_create_backend_path(argv[5]);
         test_binding_rejection(argc, argv);
-        test_failed_load_recovery(missing_registration_path, invalid_descriptor_path, duplicate_registration_path,
-                simulated_backend_path);
+        test_failed_load_recovery(missing_registration_path, invalid_descriptor_path,
+                duplicate_registration_path, simulated_backend_path);
         test_destroy_before_unload(simulated_backend_path);
         test_destroy_with_outstanding_frame_allows_cleanup(simulated_backend_path);
         {

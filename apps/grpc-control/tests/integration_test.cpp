@@ -24,7 +24,7 @@ bool expect(bool condition, const char* step)
 {
     if (!condition)
     {
-        std::fprintf(stderr, "M6 integration failed: %s\n", step);
+        std::fprintf(stderr, "gRPC integration failed: %s\n", step);
     }
     return condition;
 }
@@ -37,7 +37,8 @@ struct Fixture
     std::shared_ptr<grpc::Channel> channel;
     std::unique_ptr<CameraControl::Stub> client;
 
-    explicit Fixture(camstream::CameraControlSettings settings) : adapter(service, std::move(settings))
+    explicit Fixture(camstream::CameraControlSettings settings)
+        : adapter(service, std::move(settings))
     {
         grpc::ServerBuilder builder;
         int port = 0;
@@ -48,7 +49,8 @@ struct Fixture
         server = builder.BuildAndStart();
         if (server && port != 0)
         {
-            channel = grpc::CreateChannel("127.0.0.1:" + std::to_string(port), grpc::InsecureChannelCredentials());
+            channel = grpc::CreateChannel(
+                    "127.0.0.1:" + std::to_string(port), grpc::InsecureChannelCredentials());
             client = CameraControl::NewStub(channel);
         }
     }
@@ -78,8 +80,9 @@ grpc::Status get_status(Fixture& fixture, CameraStatus& reply, const char* camer
     return fixture.client->GetStatus(&context, request, &reply);
 }
 
-grpc::Status configure(Fixture& fixture, std::uint64_t generation, CameraStatus& reply, std::uint32_t width = 64U,
-        std::uint32_t height = 48U, std::uint32_t fps_numerator = 30U, std::uint32_t fps_denominator = 1U)
+grpc::Status configure(Fixture& fixture, std::uint64_t generation, CameraStatus& reply,
+        std::uint32_t width = 64U, std::uint32_t height = 48U, std::uint32_t fps_numerator = 30U,
+        std::uint32_t fps_denominator = 1U)
 {
     ConfigureCameraRequest request;
     request.set_camera_id("camera0");
@@ -102,7 +105,8 @@ grpc::Status transition(Fixture& fixture, bool start, std::uint64_t generation, 
     request.set_expected_generation(generation);
     grpc::ClientContext context;
     deadline(context);
-    return start ? fixture.client->StartStream(&context, request, &reply) : fixture.client->StopStream(&context, request, &reply);
+    return start ? fixture.client->StartStream(&context, request, &reply)
+                 : fixture.client->StopStream(&context, request, &reply);
 }
 
 bool wait_for_frames(Fixture& fixture, std::uint64_t minimum)
@@ -153,10 +157,12 @@ struct ReplyGate
     }
 };
 
-bool lost_reply_reconciliation(Fixture& fixture, bool start, std::uint64_t generation, bool expire_deadline = false)
+bool lost_reply_reconciliation(
+        Fixture& fixture, bool start, std::uint64_t generation, bool expire_deadline = false)
 {
     ReplyGate gate;
-    fixture.adapter.set_after_commit_hook([&gate](const char* operation) { gate.wait_after_commit(operation); });
+    fixture.adapter.set_after_commit_hook(
+            [&gate](const char* operation) { gate.wait_after_commit(operation); });
     CameraStatus reply;
     grpc::Status result;
     grpc::ClientContext context;
@@ -195,8 +201,10 @@ bool lost_reply_reconciliation(Fixture& fixture, bool start, std::uint64_t gener
 
     const bool committed = gate.await_entry();
     CameraStatus observed;
-    const bool visible = committed && get_status(fixture, observed).ok() && observed.generation() == generation + 1U &&
-                         observed.state() == (start ? CAMERA_STATE_STREAMING : CAMERA_STATE_CONFIGURED);
+    const bool visible =
+            committed && get_status(fixture, observed).ok() &&
+            observed.generation() == generation + 1U &&
+            observed.state() == (start ? CAMERA_STATE_STREAMING : CAMERA_STATE_CONFIGURED);
     if (expire_deadline)
     {
         caller.join(); // The committed operation is held until gRPC reports its deadline.
@@ -210,17 +218,24 @@ bool lost_reply_reconciliation(Fixture& fixture, bool start, std::uint64_t gener
     }
     fixture.adapter.set_after_commit_hook({});
     CameraStatus reconciled;
-    const bool durable = get_status(fixture, reconciled).ok() && reconciled.generation() == generation + 1U &&
-                         reconciled.state() == (start ? CAMERA_STATE_STREAMING : CAMERA_STATE_CONFIGURED);
-    return expect(visible && durable && (expire_deadline ? result.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED : !result.ok()),
+    const bool durable =
+            get_status(fixture, reconciled).ok() && reconciled.generation() == generation + 1U &&
+            reconciled.state() == (start ? CAMERA_STATE_STREAMING : CAMERA_STATE_CONFIGURED);
+    return expect(
+            visible && durable &&
+                    (expire_deadline ? result.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED
+                                     : !result.ok()),
             expire_deadline ? "deadline after commit preserved configuration"
-                            : (start ? "lost Start reply preserved commit" : "lost Configure reply preserved commit"));
+                            : (start ? "lost Start reply preserved commit"
+                                     : "lost Configure reply preserved commit"));
 }
 
 bool test_basic(Fixture& fixture)
 {
     CameraStatus reply;
-    if (!expect(get_status(fixture, reply).ok() && reply.state() == CAMERA_STATE_IDLE && reply.generation() == 0U, "initial status"))
+    if (!expect(get_status(fixture, reply).ok() && reply.state() == CAMERA_STATE_IDLE &&
+                        reply.generation() == 0U,
+                "initial status"))
     {
         return false;
     }
@@ -228,8 +243,10 @@ bool test_basic(Fixture& fixture)
     ListCamerasReply list_reply;
     grpc::ClientContext list_context;
     deadline(list_context);
-    if (!expect(fixture.client->ListCameras(&list_context, list_request, &list_reply).ok() && list_reply.cameras_size() == 1 &&
-                        list_reply.cameras(0).camera_id() == "camera0" && list_reply.cameras(0).source_identifier() == "simulated0",
+    if (!expect(fixture.client->ListCameras(&list_context, list_request, &list_reply).ok() &&
+                        list_reply.cameras_size() == 1 &&
+                        list_reply.cameras(0).camera_id() == "camera0" &&
+                        list_reply.cameras(0).source_identifier() == "simulated0",
                 "server logical camera mapping"))
     {
         return false;
@@ -239,14 +256,19 @@ bool test_basic(Fixture& fixture)
     GetCapabilitiesReply capabilities;
     grpc::ClientContext capabilities_context;
     deadline(capabilities_context);
-    if (!expect(fixture.client->GetCapabilities(&capabilities_context, selector, &capabilities).ok() && capabilities.modes_size() == 1 &&
-                        capabilities.modes(0).width() == 64U && capabilities.modes(0).pixel_format() == PIXEL_FORMAT_YUYV,
+    if (!expect(fixture.client->GetCapabilities(&capabilities_context, selector, &capabilities)
+                                .ok() &&
+                        capabilities.modes_size() == 1 && capabilities.modes(0).width() == 64U &&
+                        capabilities.modes(0).pixel_format() == PIXEL_FORMAT_YUYV,
                 "real HAL capabilities"))
     {
         return false;
     }
-    if (!expect(get_status(fixture, reply, "camera1").error_code() == grpc::StatusCode::NOT_FOUND, "unknown ID") ||
-            !expect(get_status(fixture, reply, "").error_code() == grpc::StatusCode::INVALID_ARGUMENT, "empty ID"))
+    if (!expect(get_status(fixture, reply, "camera1").error_code() == grpc::StatusCode::NOT_FOUND,
+                "unknown ID") ||
+            !expect(get_status(fixture, reply, "").error_code() ==
+                            grpc::StatusCode::INVALID_ARGUMENT,
+                    "empty ID"))
     {
         return false;
     }
@@ -261,7 +283,8 @@ bool test_basic(Fixture& fixture)
     invalid.mutable_requested()->mutable_frame_rate()->set_denominator(1U);
     grpc::ClientContext invalid_context;
     deadline(invalid_context);
-    if (!expect(fixture.client->ConfigureCamera(&invalid_context, invalid, &reply).error_code() == grpc::StatusCode::INVALID_ARGUMENT,
+    if (!expect(fixture.client->ConfigureCamera(&invalid_context, invalid, &reply).error_code() ==
+                        grpc::StatusCode::INVALID_ARGUMENT,
                 "unknown pixel enum"))
     {
         return false;
@@ -269,53 +292,75 @@ bool test_basic(Fixture& fixture)
     invalid.clear_expected_generation();
     grpc::ClientContext missing_generation_context;
     deadline(missing_generation_context);
-    if (!expect(fixture.client->ConfigureCamera(&missing_generation_context, invalid, &reply).error_code() ==
-                        grpc::StatusCode::INVALID_ARGUMENT,
+    if (!expect(fixture.client->ConfigureCamera(&missing_generation_context, invalid, &reply)
+                                .error_code() == grpc::StatusCode::INVALID_ARGUMENT,
                 "missing generation precondition"))
     {
         return false;
     }
-    if (!expect(configure(fixture, 0U, reply, 8193U).error_code() == grpc::StatusCode::INVALID_ARGUMENT, "oversized width") ||
-            !expect(configure(fixture, 0U, reply, 64U, 48U, 0U).error_code() == grpc::StatusCode::INVALID_ARGUMENT, "zero FPS") ||
-            !expect(configure(fixture, 0U, reply, 32U, 48U).error_code() == grpc::StatusCode::INVALID_ARGUMENT, "unsupported HAL mode") ||
-            !expect(configure(fixture, 0U, reply, 64U, 48U, 15U).error_code() == grpc::StatusCode::INVALID_ARGUMENT, "unsupported HAL FPS"))
+    if (!expect(configure(fixture, 0U, reply, 8193U).error_code() ==
+                        grpc::StatusCode::INVALID_ARGUMENT,
+                "oversized width") ||
+            !expect(configure(fixture, 0U, reply, 64U, 48U, 0U).error_code() ==
+                            grpc::StatusCode::INVALID_ARGUMENT,
+                    "zero FPS") ||
+            !expect(configure(fixture, 0U, reply, 32U, 48U).error_code() ==
+                            grpc::StatusCode::INVALID_ARGUMENT,
+                    "unsupported HAL mode") ||
+            !expect(configure(fixture, 0U, reply, 64U, 48U, 15U).error_code() ==
+                            grpc::StatusCode::INVALID_ARGUMENT,
+                    "unsupported HAL FPS"))
     {
         return false;
     }
 
-    if (!expect(configure(fixture, 0U, reply).ok() && reply.state() == CAMERA_STATE_CONFIGURED && reply.generation() == 1U &&
-                        reply.has_active() && reply.active().width() == 64U,
+    if (!expect(configure(fixture, 0U, reply).ok() && reply.state() == CAMERA_STATE_CONFIGURED &&
+                        reply.generation() == 1U && reply.has_active() &&
+                        reply.active().width() == 64U,
                 "valid Configure"))
     {
         return false;
     }
-    if (!expect(configure(fixture, 1U, reply).ok() && reply.generation() == 1U, "identical Configure") ||
-            !expect(configure(fixture, 1U, reply, 64U, 48U, 15U).error_code() == grpc::StatusCode::FAILED_PRECONDITION,
+    if (!expect(configure(fixture, 1U, reply).ok() && reply.generation() == 1U,
+                "identical Configure") ||
+            !expect(configure(fixture, 1U, reply, 64U, 48U, 15U).error_code() ==
+                            grpc::StatusCode::FAILED_PRECONDITION,
                     "different Configure while Configured"))
     {
         return false;
     }
     grpc::ClientContext busy_context;
     deadline(busy_context);
-    if (!expect(fixture.client->GetCapabilities(&busy_context, selector, &capabilities).error_code() ==
-                        grpc::StatusCode::FAILED_PRECONDITION,
+    if (!expect(fixture.client->GetCapabilities(&busy_context, selector, &capabilities)
+                                .error_code() == grpc::StatusCode::FAILED_PRECONDITION,
                 "capability discovery while Configured"))
     {
         return false;
     }
-    if (!expect(transition(fixture, true, 1U, reply).ok() && reply.state() == CAMERA_STATE_STREAMING && reply.generation() == 2U, "Start"))
+    if (!expect(transition(fixture, true, 1U, reply).ok() &&
+                        reply.state() == CAMERA_STATE_STREAMING && reply.generation() == 2U,
+                "Start"))
     {
         return false;
     }
-    if (!expect(transition(fixture, true, 2U, reply).error_code() == grpc::StatusCode::FAILED_PRECONDITION, "duplicate Start") ||
-            !expect(configure(fixture, 2U, reply).error_code() == grpc::StatusCode::FAILED_PRECONDITION, "Configure during Streaming") ||
-            !expect(transition(fixture, false, 1U, reply).error_code() == grpc::StatusCode::FAILED_PRECONDITION, "stale Stop") ||
+    if (!expect(transition(fixture, true, 2U, reply).error_code() ==
+                        grpc::StatusCode::FAILED_PRECONDITION,
+                "duplicate Start") ||
+            !expect(configure(fixture, 2U, reply).error_code() ==
+                            grpc::StatusCode::FAILED_PRECONDITION,
+                    "Configure during Streaming") ||
+            !expect(transition(fixture, false, 1U, reply).error_code() ==
+                            grpc::StatusCode::FAILED_PRECONDITION,
+                    "stale Stop") ||
             !expect(wait_for_frames(fixture, 3U), "local frame observation"))
     {
         return false;
     }
-    if (!expect(transition(fixture, false, 2U, reply).ok() && reply.state() == CAMERA_STATE_IDLE && reply.generation() == 3U, "Stop") ||
-            !expect(transition(fixture, false, 3U, reply).ok() && reply.generation() == 3U, "Stop from Idle"))
+    if (!expect(transition(fixture, false, 2U, reply).ok() && reply.state() == CAMERA_STATE_IDLE &&
+                        reply.generation() == 3U,
+                "Stop") ||
+            !expect(transition(fixture, false, 3U, reply).ok() && reply.generation() == 3U,
+                    "Stop from Idle"))
     {
         return false;
     }
@@ -325,7 +370,8 @@ bool test_basic(Fixture& fixture)
 bool test_concurrency(Fixture& fixture)
 {
     CameraStatus reply;
-    if (!expect(configure(fixture, 3U, reply).ok() && reply.generation() == 4U, "configure concurrent Start"))
+    if (!expect(configure(fixture, 3U, reply).ok() && reply.generation() == 4U,
+                "configure concurrent Start"))
     {
         return false;
     }
@@ -348,15 +394,20 @@ bool test_concurrency(Fixture& fixture)
     first_thread.join();
     second_thread.join();
     if (!expect(first.ok() != second.ok(), "one concurrent Start commits") ||
-            !expect((first.ok() ? second : first).error_code() == grpc::StatusCode::FAILED_PRECONDITION, "other Start rejected") ||
-            !expect(get_status(fixture, reply).ok() && reply.state() == CAMERA_STATE_STREAMING && reply.generation() == 5U,
+            !expect((first.ok() ? second : first).error_code() ==
+                            grpc::StatusCode::FAILED_PRECONDITION,
+                    "other Start rejected") ||
+            !expect(get_status(fixture, reply).ok() && reply.state() == CAMERA_STATE_STREAMING &&
+                            reply.generation() == 5U,
                     "single streaming owner") ||
-            !expect(transition(fixture, false, 5U, reply).ok() && reply.generation() == 6U, "cleanup concurrent Start"))
+            !expect(transition(fixture, false, 5U, reply).ok() && reply.generation() == 6U,
+                    "cleanup concurrent Start"))
     {
         return false;
     }
 
-    if (!expect(configure(fixture, 6U, reply).ok() && reply.generation() == 7U, "configure Start Stop race"))
+    if (!expect(configure(fixture, 6U, reply).ok() && reply.generation() == 7U,
+                "configure Start Stop race"))
     {
         return false;
     }
@@ -377,14 +428,18 @@ bool test_concurrency(Fixture& fixture)
     go.store(true, std::memory_order_release);
     starter.join();
     stopper.join();
-    if (!expect(start_result.ok() != stop_result.ok(), "Start Stop generation race has one winner") ||
-            !expect(get_status(fixture, reply).ok() && reply.generation() == 8U, "race generation advanced"))
+    if (!expect(start_result.ok() != stop_result.ok(),
+                "Start Stop generation race has one winner") ||
+            !expect(get_status(fixture, reply).ok() && reply.generation() == 8U,
+                    "race generation advanced"))
     {
         return false;
     }
     if (reply.state() == CAMERA_STATE_STREAMING)
     {
-        return expect(transition(fixture, false, 8U, reply).ok() && reply.state() == CAMERA_STATE_IDLE, "cleanup Start winner");
+        return expect(
+                transition(fixture, false, 8U, reply).ok() && reply.state() == CAMERA_STATE_IDLE,
+                "cleanup Start winner");
     }
     return expect(reply.state() == CAMERA_STATE_IDLE, "Stop winner left Idle");
 }
@@ -393,40 +448,50 @@ bool test_status_during_transition(Fixture& fixture)
 {
     const std::uint64_t generation = fixture.service.status().generation;
     ReplyGate gate;
-    fixture.service.set_before_configure_hook([&gate]() { gate.wait_after_commit("before Configure"); });
+    fixture.service.set_before_configure_hook(
+            [&gate]() { gate.wait_after_commit("before Configure"); });
     CameraStatus configured;
     grpc::Status configure_result;
-    std::thread configure_thread([&]() { configure_result = configure(fixture, generation, configured); });
+    std::thread configure_thread(
+            [&]() { configure_result = configure(fixture, generation, configured); });
     const bool entered = gate.await_entry();
     CameraStatus observed;
-    auto status_result = std::async(std::launch::async, [&]() { return get_status(fixture, observed); });
-    const bool blocked = entered && status_result.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout;
+    auto status_result =
+            std::async(std::launch::async, [&]() { return get_status(fixture, observed); });
+    const bool blocked = entered && status_result.wait_for(std::chrono::milliseconds(100)) ==
+                                            std::future_status::timeout;
     gate.release();
     configure_thread.join();
     fixture.service.set_before_configure_hook({});
-    const bool completed =
-            status_result.get().ok() && observed.state() == CAMERA_STATE_CONFIGURED && observed.generation() == generation + 1U;
+    const bool completed = status_result.get().ok() &&
+                           observed.state() == CAMERA_STATE_CONFIGURED &&
+                           observed.generation() == generation + 1U;
     CameraStatus stopped;
     const bool cleaned = transition(fixture, false, generation + 1U, stopped).ok();
-    return expect(blocked && configure_result.ok() && completed && cleaned, "GetStatus waits for in-progress Configure");
+    return expect(blocked && configure_result.ok() && completed && cleaned,
+            "GetStatus waits for in-progress Configure");
 }
 
 bool test_committed_reply_snapshot(Fixture& fixture)
 {
     const std::uint64_t generation = fixture.service.status().generation;
     ReplyGate gate;
-    fixture.adapter.set_after_commit_hook([&gate](const char* operation) { gate.wait_after_commit(operation); });
+    fixture.adapter.set_after_commit_hook(
+            [&gate](const char* operation) { gate.wait_after_commit(operation); });
     CameraStatus configured;
     grpc::Status configure_result;
-    std::thread configure_thread([&]() { configure_result = configure(fixture, generation, configured); });
+    std::thread configure_thread(
+            [&]() { configure_result = configure(fixture, generation, configured); });
     const bool committed = gate.await_entry();
     CameraStatus stopped;
     const bool stop_result = committed && transition(fixture, false, generation + 1U, stopped).ok();
     gate.release();
     configure_thread.join();
     fixture.adapter.set_after_commit_hook({});
-    return expect(committed && stop_result && configure_result.ok() && configured.state() == CAMERA_STATE_CONFIGURED &&
-                          configured.generation() == generation + 1U && stopped.state() == CAMERA_STATE_IDLE &&
+    return expect(committed && stop_result && configure_result.ok() &&
+                          configured.state() == CAMERA_STATE_CONFIGURED &&
+                          configured.generation() == generation + 1U &&
+                          stopped.state() == CAMERA_STATE_IDLE &&
                           stopped.generation() == generation + 2U,
             "successful Configure reply retains its commit snapshot across concurrent Stop");
 }
@@ -467,21 +532,24 @@ int main(int argc, char* argv[])
     }
     const std::uint64_t deadline_generation = fixture.service.status().generation;
     if (!lost_reply_reconciliation(fixture, false, deadline_generation, true) ||
-            !expect(transition(fixture, false, deadline_generation + 1U, reply).ok(), "stop after expired Configure reply"))
+            !expect(transition(fixture, false, deadline_generation + 1U, reply).ok(),
+                    "stop after expired Configure reply"))
     {
         return 1;
     }
 
     const std::uint64_t generation = fixture.service.status().generation;
     if (!expect(configure(fixture, generation, reply).ok(), "configure for shutdown") ||
-            !expect(transition(fixture, true, reply.generation(), reply).ok(), "start for shutdown"))
+            !expect(transition(fixture, true, reply.generation(), reply).ok(),
+                    "start for shutdown"))
     {
         return 1;
     }
     fixture.server->Shutdown();
     fixture.server->Wait();
     fixture.server.reset();
-    if (!expect(fixture.service.stop().success && fixture.service.status().state == camstream::CameraServiceState::Idle,
+    if (!expect(fixture.service.stop().success &&
+                        fixture.service.status().state == camstream::CameraServiceState::Idle,
                 "shutdown active session"))
     {
         return 1;
@@ -493,13 +561,14 @@ int main(int argc, char* argv[])
     GetCapabilitiesReply capabilities;
     grpc::ClientContext context;
     deadline(context);
-    if (!expect(unavailable.client != nullptr && unavailable.client->GetCapabilities(&context, selector, &capabilities).error_code() ==
-                                                         grpc::StatusCode::UNAVAILABLE,
+    if (!expect(unavailable.client != nullptr &&
+                        unavailable.client->GetCapabilities(&context, selector, &capabilities)
+                                        .error_code() == grpc::StatusCode::UNAVAILABLE,
                 "backend failure maps to UNAVAILABLE"))
     {
         return 1;
     }
 
-    std::puts("M6 real gRPC loopback integration: PASS");
+    std::puts("gRPC loopback integration: PASS");
     return 0;
 }

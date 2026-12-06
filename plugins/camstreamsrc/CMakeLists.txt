@@ -17,19 +17,19 @@ SET_TARGET_PROPERTIES(gstcamstreamsrc PROPERTIES OUTPUT_NAME gstcamstreamsrc)
 INSTALL(TARGETS gstcamstreamsrc LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/gstreamer-1.0 COMPONENT Runtime)
 INSTALL(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
-OPTION(CAMSTREAM_M4_SESSION_SMOKE "Build the local/target M4 session-owner diagnostic harness" OFF)
+OPTION(CAMSTREAM_M4_SESSION_SMOKE "Build the optional session-owner diagnostic harness" OFF)
 IF(CAMSTREAM_M4_SESSION_SMOKE)
-    ADD_EXECUTABLE(camstream-m4-session-smoke tests/m4_session_smoke.c)
+    ADD_EXECUTABLE(camstream-session-diagnostic tests/session_diagnostic.c)
 
-    TARGET_COMPILE_FEATURES(camstream-m4-session-smoke PRIVATE c_std_11)
-    TARGET_COMPILE_OPTIONS(camstream-m4-session-smoke PRIVATE -Wall -Wextra -Wpedantic)
-    TARGET_LINK_LIBRARIES(camstream-m4-session-smoke PRIVATE
+    TARGET_COMPILE_FEATURES(camstream-session-diagnostic PRIVATE c_std_11)
+    TARGET_COMPILE_OPTIONS(camstream-session-diagnostic PRIVATE -Wall -Wextra -Wpedantic)
+    TARGET_LINK_LIBRARIES(camstream-session-diagnostic PRIVATE
         gstcamstreamsrc PkgConfig::CAMSTREAM_GST camstream::camera-hal)
 
-    INSTALL(TARGETS camstream-m4-session-smoke RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    INSTALL(TARGETS camstream-session-diagnostic RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 ENDIF()
 
 IF(BUILD_TESTING)
-    TARGET_COMPILE_DEFINITIONS(gstcamstreamsrc PRIVATE CAMSTREAM_M4_TESTING)
+    TARGET_COMPILE_DEFINITIONS(gstcamstreamsrc PRIVATE CAMSTREAM_SOURCE_TESTING)
     ADD_SUBDIRECTORY(tests)
 ENDIF()

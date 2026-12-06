@@ -51,8 +51,10 @@ bool has_properties(GstElement* element, std::initializer_list<const char*> name
 GStreamerController::GStreamerController(MediaOutputConfig media) : media_(std::move(media))
 {
     if ((media_.mode != MediaOutputMode::Local && media_.mode != MediaOutputMode::RtpJpeg) ||
-            (media_.mode == MediaOutputMode::Local && (!media_.host.empty() || media_.port != 0U)) ||
-            (media_.mode == MediaOutputMode::RtpJpeg && (!valid_ipv4_destination(media_.host) || media_.port == 0U)))
+            (media_.mode == MediaOutputMode::Local &&
+                    (!media_.host.empty() || media_.port != 0U)) ||
+            (media_.mode == MediaOutputMode::RtpJpeg &&
+                    (!valid_ipv4_destination(media_.host) || media_.port == 0U)))
     {
         throw std::invalid_argument("invalid media output configuration");
     }
@@ -68,7 +70,8 @@ GStreamerController::~GStreamerController() noexcept
     }
 }
 
-void GStreamerController::on_handoff(GstElement* sink, GstBuffer* buffer, GstPad* pad, gpointer context) noexcept
+void GStreamerController::on_handoff(
+        GstElement* sink, GstBuffer* buffer, GstPad* pad, gpointer context) noexcept
 {
     (void)sink;
     (void)buffer;
@@ -77,7 +80,8 @@ void GStreamerController::on_handoff(GstElement* sink, GstBuffer* buffer, GstPad
     controller->frames_.fetch_add(1U, std::memory_order_relaxed);
 }
 
-GstPadProbeReturn GStreamerController::on_encoded_frame(GstPad* pad, GstPadProbeInfo* info, gpointer context) noexcept
+GstPadProbeReturn GStreamerController::on_encoded_frame(
+        GstPad* pad, GstPadProbeInfo* info, gpointer context) noexcept
 {
     (void)pad;
     if ((GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) != 0U)
@@ -88,11 +92,13 @@ GstPadProbeReturn GStreamerController::on_encoded_frame(GstPad* pad, GstPadProbe
     return GST_PAD_PROBE_OK;
 }
 
-GstBusSyncReply GStreamerController::on_bus_message(GstBus* bus, GstMessage* message, gpointer context) noexcept
+GstBusSyncReply GStreamerController::on_bus_message(
+        GstBus* bus, GstMessage* message, gpointer context) noexcept
 {
     (void)bus;
     auto* controller = static_cast<GStreamerController*>(context);
-    if (GST_MESSAGE_TYPE(message) != GST_MESSAGE_ERROR && GST_MESSAGE_TYPE(message) != GST_MESSAGE_EOS)
+    if (GST_MESSAGE_TYPE(message) != GST_MESSAGE_ERROR &&
+            GST_MESSAGE_TYPE(message) != GST_MESSAGE_EOS)
     {
         return GST_BUS_PASS;
     }
@@ -119,23 +125,43 @@ GstBusSyncReply GStreamerController::on_bus_message(GstBus* bus, GstMessage* mes
     return GST_BUS_PASS;
 }
 
-bool GStreamerController::accepts(const camstream_camera_stream_config_v1& active, std::string& error) const
+bool GStreamerController::accepts(
+        const camstream_camera_stream_config_v1& active, std::string& error) const
 {
     error.clear();
-    if (active.abi_version != CAMSTREAM_CAMERA_ABI_VERSION_V1 || active.struct_size < sizeof(active) ||
-            active.pixel_format != CAMSTREAM_CAMERA_PIXEL_FORMAT_YUYV || active.width < 2U || (active.width & 1U) != 0U ||
-            active.width > G_MAXINT || active.height == 0U || active.height > G_MAXINT ||
-            active.frame_rate_numerator == 0U || active.frame_rate_numerator > G_MAXINT ||
-            active.frame_rate_denominator == 0U || active.frame_rate_denominator > G_MAXINT ||
-            static_cast<guint64>(active.width) * 2U * active.height > G_MAXSIZE)
+    constexpr const char* incompatible_mode =
+            "camstreamsrc requires active YUYV, even width, representable dimensions and positive "
+            "GStreamer framerate";
+    if (active.abi_version != CAMSTREAM_CAMERA_ABI_VERSION_V1 ||
+            active.struct_size < sizeof(active))
     {
-        error = "camstreamsrc requires active YUYV, even width, representable dimensions and positive GStreamer framerate";
+        error = incompatible_mode;
+        return false;
+    }
+    if (active.pixel_format != CAMSTREAM_CAMERA_PIXEL_FORMAT_YUYV || active.width < 2U ||
+            (active.width & 1U) != 0U || active.width > G_MAXINT || active.height == 0U ||
+            active.height > G_MAXINT)
+    {
+        error = incompatible_mode;
+        return false;
+    }
+    if (active.frame_rate_numerator == 0U || active.frame_rate_numerator > G_MAXINT ||
+            active.frame_rate_denominator == 0U || active.frame_rate_denominator > G_MAXINT)
+    {
+        error = incompatible_mode;
+        return false;
+    }
+    if (static_cast<guint64>(active.width) * 2U * active.height > G_MAXSIZE)
+    {
+        error = incompatible_mode;
         return false;
     }
     if (media_.mode == MediaOutputMode::RtpJpeg &&
-            (active.width > 2040U || active.height > 2040U || (active.width % 8U) != 0U || (active.height % 8U) != 0U))
+            (active.width > 2040U || active.height > 2040U || (active.width % 8U) != 0U ||
+                    (active.height % 8U) != 0U))
     {
-        error = "RTP/JPEG requires active YUYV dimensions divisible by eight and no greater than 2040";
+        error = "RTP/JPEG requires active YUYV dimensions divisible by eight and no greater than "
+                "2040";
         return false;
     }
     return true;
@@ -146,7 +172,14 @@ bool GStreamerController::create_elements(std::string& error)
     pipeline_ = gst_pipeline_new("camstream-m5-session");
     source_ = CAMSTREAM_SRC(gst_element_factory_make("camstreamsrc", "camera"));
     const bool network = media_.mode == MediaOutputMode::RtpJpeg;
-    sink_ = gst_element_factory_make(network ? "udpsink" : "fakesink", network ? "network-sink" : "local-sink");
+    if (network)
+    {
+        sink_ = gst_element_factory_make("udpsink", "network-sink");
+    }
+    else
+    {
+        sink_ = gst_element_factory_make("fakesink", "local-sink");
+    }
     if (network)
     {
         queue_ = gst_element_factory_make("queue", "media-queue");
@@ -165,28 +198,47 @@ bool GStreamerController::create_elements(std::string& error)
 bool GStreamerController::configure_elements(std::string& error)
 {
     const bool network = media_.mode == MediaOutputMode::RtpJpeg;
-    if (!network && !has_properties(sink_, {"signal-handoffs", "sync"}))
-    {
-        error = "fakesink properties unavailable";
-        return false;
-    }
-    if (network && (!has_properties(queue_, {"max-size-buffers", "max-size-bytes", "max-size-time", "leaky"}) ||
-                           !has_properties(encoder_, {"quality"}) || !has_properties(payloader_, {"pt", "mtu"}) ||
-                           !has_properties(sink_, {"host", "port", "sync", "async"})))
-    {
-        error = "RTP/JPEG element properties unavailable";
-        return false;
-    }
     if (network)
     {
-        g_object_set(queue_, "max-size-buffers", maximum_queued_frames, "max-size-bytes", 0U, "max-size-time", G_GUINT64_CONSTANT(0),
-                "leaky", queue_leak_oldest, nullptr);
+        if (!has_properties(
+                    queue_, {"max-size-buffers", "max-size-bytes", "max-size-time", "leaky"}) ||
+                !has_properties(encoder_, {"quality"}) ||
+                !has_properties(payloader_, {"pt", "mtu"}) ||
+                !has_properties(sink_, {"host", "port", "sync", "async"}))
+        {
+            error = "RTP/JPEG element properties unavailable";
+            return false;
+        }
+
+        // clang-format off
+        g_object_set(queue_,
+                "max-size-buffers", maximum_queued_frames,
+                "max-size-bytes", 0U,
+                "max-size-time", G_GUINT64_CONSTANT(0),
+                "leaky", queue_leak_oldest,
+                nullptr);
+        // clang-format on
+
         g_object_set(encoder_, "quality", 85, nullptr);
         g_object_set(payloader_, "pt", rtp_payload_type, "mtu", rtp_mtu, nullptr);
-        g_object_set(sink_, "host", media_.host.c_str(), "port", static_cast<gint>(media_.port), "sync", FALSE, "async", FALSE, nullptr);
+
+        // clang-format off
+        g_object_set(sink_,
+                "host", media_.host.c_str(),
+                "port", static_cast<gint>(media_.port),
+                "sync", FALSE,
+                "async", FALSE,
+                nullptr);
+        // clang-format on
     }
     else
     {
+        if (!has_properties(sink_, {"signal-handoffs", "sync"}))
+        {
+            error = "fakesink properties unavailable";
+            return false;
+        }
+
         g_object_set(sink_, "signal-handoffs", TRUE, "sync", TRUE, nullptr);
         if (g_signal_connect(sink_, "handoff", G_CALLBACK(on_handoff), this) == 0U)
         {
@@ -213,12 +265,22 @@ bool GStreamerController::build_graph(std::string& error)
         sink_added_ = source_added_ && gst_bin_add(GST_BIN(pipeline_), sink_);
     }
     bool force_link_failure = false;
-#ifdef CAMSTREAM_M7_TESTING
+#ifdef CAMSTREAM_PIPELINE_TESTING
     force_link_failure = std::exchange(fail_link_for_test_, false);
 #endif
-    const bool linked = !force_link_failure && source_added_ && sink_added_ &&
-                        (network ? gst_element_link_many(GST_ELEMENT(source_), queue_, encoder_, payloader_, sink_, nullptr)
-                                 : gst_element_link(GST_ELEMENT(source_), sink_));
+    bool linked = false;
+    if (!force_link_failure && source_added_ && sink_added_)
+    {
+        if (network)
+        {
+            linked = gst_element_link_many(
+                    GST_ELEMENT(source_), queue_, encoder_, payloader_, sink_, nullptr);
+        }
+        else
+        {
+            linked = gst_element_link(GST_ELEMENT(source_), sink_);
+        }
+    }
     if (!linked)
     {
         error = "GStreamer media graph construction or link failed";
@@ -229,7 +291,8 @@ bool GStreamerController::build_graph(std::string& error)
         encoded_pad_ = gst_element_get_static_pad(encoder_, "src");
         if (encoded_pad_ != nullptr)
         {
-            encoded_probe_ = gst_pad_add_probe(encoded_pad_, GST_PAD_PROBE_TYPE_BUFFER, on_encoded_frame, this, nullptr);
+            encoded_probe_ = gst_pad_add_probe(
+                    encoded_pad_, GST_PAD_PROBE_TYPE_BUFFER, on_encoded_frame, this, nullptr);
         }
         if (encoded_probe_ == 0U)
         {
@@ -248,20 +311,23 @@ bool GStreamerController::build_graph(std::string& error)
 bool GStreamerController::enter_playing(std::string& error)
 {
     bool force_state_failure = false;
-#ifdef CAMSTREAM_M7_TESTING
+#ifdef CAMSTREAM_PIPELINE_TESTING
     force_state_failure = std::exchange(fail_state_for_test_, false);
 #endif
     if (!error.empty())
     {
         return false;
     }
-    if (bus_ == nullptr || force_state_failure || gst_element_set_state(pipeline_, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
+    if (bus_ == nullptr || force_state_failure ||
+            gst_element_set_state(pipeline_, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
     {
         error = "GStreamer pipeline could not enter PLAYING";
         return false;
     }
     GstState state = GST_STATE_VOID_PENDING;
-    if (gst_element_get_state(pipeline_, &state, nullptr, 5 * GST_SECOND) != GST_STATE_CHANGE_SUCCESS || state != GST_STATE_PLAYING)
+    if (gst_element_get_state(pipeline_, &state, nullptr, 5 * GST_SECOND) !=
+                    GST_STATE_CHANGE_SUCCESS ||
+            state != GST_STATE_PLAYING)
     {
         error = "GStreamer pipeline did not reach PLAYING";
         return false;
@@ -269,8 +335,9 @@ bool GStreamerController::enter_playing(std::string& error)
     return poll_bus(error);
 }
 
-bool GStreamerController::start(camstream_camera* camera, const camstream_camera_stream_config_v1& active,
-        const std::string& plugin_path, std::string& error)
+bool GStreamerController::start(camstream_camera* camera,
+        const camstream_camera_stream_config_v1& active, const std::string& plugin_path,
+        std::string& error)
 {
     error.clear();
     if (pipeline_ != nullptr || camera == nullptr || plugin_path.empty())
@@ -312,7 +379,7 @@ bool GStreamerController::start(camstream_camera* camera, const camstream_camera
         {
             bound_ = true;
             frames_.store(0U, std::memory_order_relaxed);
-#ifdef CAMSTREAM_M5_TESTING
+#ifdef CAMSTREAM_CONTROLLER_TESTING
             quiescence_started_.store(false, std::memory_order_release);
 #endif
             bus_fault_.store(false, std::memory_order_relaxed);
@@ -349,7 +416,7 @@ bool GStreamerController::stop(std::string& error)
     {
         camstream_src_request_stop(source_);
     }
-#ifdef CAMSTREAM_M5_TESTING
+#ifdef CAMSTREAM_CONTROLLER_TESTING
     quiescence_started_.store(true, std::memory_order_release);
 #endif
     if (gst_element_set_state(pipeline_, GST_STATE_NULL) == GST_STATE_CHANGE_FAILURE)
@@ -358,7 +425,8 @@ bool GStreamerController::stop(std::string& error)
         return false;
     }
     GstState final_state = GST_STATE_VOID_PENDING;
-    if (gst_element_get_state(pipeline_, &final_state, nullptr, 5 * GST_SECOND) != GST_STATE_CHANGE_SUCCESS ||
+    if (gst_element_get_state(pipeline_, &final_state, nullptr, 5 * GST_SECOND) !=
+                    GST_STATE_CHANGE_SUCCESS ||
             final_state != GST_STATE_NULL)
     {
         error = "pipeline did not quiesce; HAL context retained";
@@ -369,7 +437,8 @@ bool GStreamerController::stop(std::string& error)
     {
         error = bus_error;
     }
-    if (bound_ && (!camstream_src_retry_pending_release(source_) || !camstream_src_bind(source_, nullptr, nullptr)))
+    if (bound_ && (!camstream_src_retry_pending_release(source_) ||
+                          !camstream_src_bind(source_, nullptr, nullptr)))
     {
         error = "pending HAL frame release or source unbind failed; HAL context retained";
         return false;

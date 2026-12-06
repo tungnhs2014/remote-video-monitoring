@@ -24,6 +24,16 @@ flowchart TB
 
 The kernel provides USB and `uvcvideo`; the C11 V4L2 backend remains userspace and does not change for the Pi. Device Tree and firmware inputs configure board hardware, not the HAL ABI. Neither image is interchangeable with the other board, even though both use ARM32 application source. The [Buildroot manual](https://buildroot.org/downloads/manual/manual.html) describes BR2_EXTERNAL, out-of-tree outputs and package mechanics.
 
+Board, backend and device are three independent choices:
+
+| Switch | Where it is selected | Effect |
+|---|---|---|
+| Board | `rvm_bbb_defconfig` or `rvm_rpi3bplus_defconfig`, each with its own Buildroot output | Selects toolchain, kernel, boot inputs, Device Tree, overlay and image layout |
+| Backend | Server `--backend` module path; the shipped [init script](../br2-external/package/remote-video-monitoring/S90remote-video-monitoring) selects V4L2 | Selects one userspace HAL backend; host tests can select the simulated module |
+| V4L2 device | Server `--source` / init `RVM_SOURCE`, verified on the booted board | Selects the Video Capture node opened by the V4L2 backend; it does not change board firmware or HAL ABI |
+
+The simulated backend takes a simulated source identifier in tests; it does not open a V4L2 node. Switching a physical device requires stopping the current camera session and starting the server with the verified source path. Build-time board selection does not choose that runtime device.
+
 For the [illustrative C270 session](architecture.md#purpose-and-example), the board defconfig determines which kernel, boot files and root filesystem run; the server still selects the same V4L2 userspace backend. Board selection does not decide whether the camera can sustain the requested 30 FPS. That requires driver-confirmed active settings and receiver-side measurement on the selected board.
 
 ## Runtime installation and boot
@@ -32,7 +42,7 @@ The package places `/usr/bin/camstream-grpc-server`, the HAL library, `/usr/lib/
 
 The service config defaults to source `/dev/video0`, loopback gRPC and local `fakesink`. This source is a placeholder mapping that must be checked against the booted board's Video Capture node. The init script passes backend, plugin, source and listener paths explicitly. Wi-Fi startup order does not guarantee DHCP, camera presence or receiver readiness; verify them after boot.
 
-Both overlays include only an example Wi-Fi file. The Pi post-build script removes one exact upstream open-network `wpa_supplicant.conf` by hash and refuses unexpected content; the Pi Wi-Fi init script skips startup without locally provisioned credentials. The BBB has its own Wi-Fi init behavior. Provision `/etc/wpa_supplicant.conf` privately on the booted board or through an owner-controlled offline image workflow; do not commit credentials or paste them into logs. The Pi init cleanup limitation remains accepted for lab use and is described in [verification](verification.md#open-risks-and-release-decisions).
+Both overlays include only an example Wi-Fi file. The Pi post-build script removes one exact upstream open-network `wpa_supplicant.conf` by hash and refuses unexpected content; the Pi Wi-Fi init script skips startup without locally provisioned credentials. The BBB has its own Wi-Fi init behavior. Provision `/etc/wpa_supplicant.conf` privately on the booted board or through an owner-controlled offline image workflow; do not commit credentials or paste them into logs. Pi Wi-Fi cleanup has a source correction and host fixture evidence; target runtime verification remains pending in [verification](verification.md#open-risks-and-release-decisions).
 
 ## Provenance and new boards
 

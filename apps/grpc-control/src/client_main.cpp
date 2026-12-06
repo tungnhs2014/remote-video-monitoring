@@ -34,7 +34,8 @@ bool parse_positive(const char* text, std::uint32_t& value)
     char* end = nullptr;
     errno = 0;
     const unsigned long parsed = std::strtoul(text, &end, 10);
-    if (errno != 0 || *end != '\0' || parsed == 0UL || parsed > std::numeric_limits<std::uint32_t>::max())
+    if (errno != 0 || *end != '\0' || parsed == 0UL ||
+            parsed > std::numeric_limits<std::uint32_t>::max())
     {
         return false;
     }
@@ -44,15 +45,18 @@ bool parse_positive(const char* text, std::uint32_t& value)
 
 void print_mode(const StreamMode& mode)
 {
-    std::printf("%ux%u format=%s fps=%u/%u", mode.width(), mode.height(), PixelFormat_Name(mode.pixel_format()).c_str(),
-            mode.frame_rate().numerator(), mode.frame_rate().denominator());
+    std::printf("%ux%u format=%s fps=%u/%u", mode.width(), mode.height(),
+            PixelFormat_Name(mode.pixel_format()).c_str(), mode.frame_rate().numerator(),
+            mode.frame_rate().denominator());
 }
 
 void print_status(const CameraStatus& status)
 {
-    std::printf("camera=%s state=%s generation=%llu local_pipeline_frames=%llu stream_active=%s\n", status.camera_id().c_str(),
-            CameraState_Name(status.state()).c_str(), static_cast<unsigned long long>(status.generation()),
-            static_cast<unsigned long long>(status.local_pipeline_frames()), status.stream_active() ? "yes" : "no");
+    std::printf("camera=%s state=%s generation=%llu local_pipeline_frames=%llu stream_active=%s\n",
+            status.camera_id().c_str(), CameraState_Name(status.state()).c_str(),
+            static_cast<unsigned long long>(status.generation()),
+            static_cast<unsigned long long>(status.local_pipeline_frames()),
+            status.stream_active() ? "yes" : "no");
     if (status.has_requested())
     {
         std::printf("requested: ");
@@ -68,8 +72,9 @@ void print_status(const CameraStatus& status)
     if (status.has_last_operation())
     {
         const auto& last = status.last_operation();
-        std::printf("last_operation=%s success=%s hal_status=%d error=%s\n", CameraOperation_Name(last.operation()).c_str(),
-                last.success() ? "yes" : "no", last.hal_status(), last.error().c_str());
+        std::printf("last_operation=%s success=%s hal_status=%d error=%s\n",
+                CameraOperation_Name(last.operation()).c_str(), last.success() ? "yes" : "no",
+                last.hal_status(), last.error().c_str());
     }
     if (!status.last_error().empty())
     {
@@ -88,7 +93,8 @@ bool print_rpc_error(const grpc::Status& status)
     {
         return false;
     }
-    std::fprintf(stderr, "gRPC status=%d detail=%s; query status before retrying a mutating command\n",
+    std::fprintf(stderr,
+            "gRPC status=%d detail=%s; query status before retrying a mutating command\n",
             static_cast<int>(status.error_code()), status.error_message().c_str());
     return true;
 }
@@ -117,7 +123,8 @@ int main(int argc, char* argv[])
             break;
         }
     }
-    if (index >= argc || server_address.empty() || server_address.size() > 128U || camera_id.size() > 32U)
+    if (index >= argc || server_address.empty() || server_address.size() > 128U ||
+            camera_id.size() > 32U)
     {
         usage(argv[0]);
         return 2;
@@ -142,8 +149,8 @@ int main(int argc, char* argv[])
         }
         for (const auto& camera : reply.cameras())
         {
-            std::printf("camera=%s source=%s (server mapping; availability is not implied)\n", camera.camera_id().c_str(),
-                    camera.source_identifier().c_str());
+            std::printf("camera=%s source=%s (server mapping; availability is not implied)\n",
+                    camera.camera_id().c_str(), camera.source_identifier().c_str());
         }
         return 0;
     }
@@ -170,7 +177,8 @@ int main(int argc, char* argv[])
         {
             return 1;
         }
-        std::printf("camera=%s maximum_planes=%u modes=%d\n", reply.camera_id().c_str(), reply.maximum_plane_count(), reply.modes_size());
+        std::printf("camera=%s maximum_planes=%u modes=%d\n", reply.camera_id().c_str(),
+                reply.maximum_plane_count(), reply.modes_size());
         for (const auto& mode : reply.modes())
         {
             print_mode(mode);
@@ -190,8 +198,10 @@ int main(int argc, char* argv[])
     std::uint32_t fps_denominator = 0U;
     if (command == "configure")
     {
-        if (argc - index != 4 || !parse_positive(argv[index], width) || !parse_positive(argv[index + 1], height) ||
-                !parse_positive(argv[index + 2], fps_numerator) || !parse_positive(argv[index + 3], fps_denominator))
+        if (argc - index != 4 || !parse_positive(argv[index], width) ||
+                !parse_positive(argv[index + 1], height) ||
+                !parse_positive(argv[index + 2], fps_numerator) ||
+                !parse_positive(argv[index + 3], fps_denominator))
         {
             usage(argv[0]);
             return 2;

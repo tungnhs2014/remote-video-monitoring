@@ -22,7 +22,17 @@ bool expect(bool condition, const char* step)
 {
     if (!condition)
     {
-        std::fprintf(stderr, "M7 network test failed: %s\n", step);
+        std::fprintf(stderr, "Network pipeline test failed: %s\n", step);
+    }
+    return condition;
+}
+
+bool expect_stage(bool condition, const char* scenario, unsigned cycle, const char* stage)
+{
+    if (!condition)
+    {
+        std::fprintf(
+                stderr, "Network pipeline test failed: %s cycle %u: %s\n", scenario, cycle, stage);
     }
     return condition;
 }
@@ -125,8 +135,10 @@ struct Receiver
     {
         close();
         GError* error = nullptr;
-        pipeline = gst_parse_launch("udpsrc name=network-in port=0 ! rtpjitterbuffer latency=100 drop-on-latency=true ! "
-                                    "rtpjpegdepay ! jpegdec ! appsink name=received sync=false max-buffers=4 drop=true",
+        pipeline = gst_parse_launch(
+                "udpsrc name=network-in port=0 ! rtpjitterbuffer latency=100 drop-on-latency=true "
+                "! "
+                "rtpjpegdepay ! jpegdec ! appsink name=received sync=false max-buffers=4 drop=true",
                 &error);
         if (error != nullptr)
         {
@@ -144,13 +156,15 @@ struct Receiver
         {
             return false;
         }
-        GstCaps* caps = gst_caps_from_string(
-                "application/x-rtp,media=(string)video,encoding-name=(string)JPEG,payload=(int)26,clock-rate=(int)90000");
+        GstCaps* caps = gst_caps_from_string("application/"
+                                             "x-rtp,media=(string)video,encoding-name=(string)JPEG,"
+                                             "payload=(int)26,clock-rate=(int)90000");
         if (caps == nullptr)
         {
             return false;
         }
-        g_object_set(source, "port", static_cast<gint>(requested_port), "reuse", FALSE, "caps", caps, nullptr);
+        g_object_set(source, "port", static_cast<gint>(requested_port), "reuse", FALSE, "caps",
+                caps, nullptr);
         gst_caps_unref(caps);
         if (gst_element_set_state(pipeline, GST_STATE_PAUSED) == GST_STATE_CHANGE_FAILURE)
         {
@@ -180,14 +194,19 @@ struct Receiver
             }
             GstBuffer* buffer = gst_sample_get_buffer(sample);
             GstCaps* caps = gst_sample_get_caps(sample);
-            const GstStructure* structure = caps == nullptr || gst_caps_is_empty(caps) ? nullptr : gst_caps_get_structure(caps, 0U);
+            const GstStructure* structure = caps == nullptr || gst_caps_is_empty(caps)
+                                                    ? nullptr
+                                                    : gst_caps_get_structure(caps, 0U);
             gint width = 0;
             gint height = 0;
-            const bool valid = buffer != nullptr && gst_buffer_get_size(buffer) > 0U &&
+            const bool valid =
+                    buffer != nullptr && gst_buffer_get_size(buffer) > 0U &&
                     GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(buffer)) &&
-                    (!GST_CLOCK_TIME_IS_VALID(previous) || GST_BUFFER_PTS(buffer) >= previous) && structure != nullptr &&
-                    gst_structure_has_name(structure, "video/x-raw") && gst_structure_get_int(structure, "width", &width) &&
-                    gst_structure_get_int(structure, "height", &height) && width == 64 && height == 48;
+                    (!GST_CLOCK_TIME_IS_VALID(previous) || GST_BUFFER_PTS(buffer) >= previous) &&
+                    structure != nullptr && gst_structure_has_name(structure, "video/x-raw") &&
+                    gst_structure_get_int(structure, "width", &width) &&
+                    gst_structure_get_int(structure, "height", &height) && width == 64 &&
+                    height == 48;
             if (buffer != nullptr)
             {
                 previous = GST_BUFFER_PTS(buffer);
@@ -219,10 +238,14 @@ struct Receiver
             }
             GstBuffer* buffer = gst_sample_get_buffer(sample);
             GstCaps* caps = gst_sample_get_caps(sample);
-            const GstStructure* structure = caps == nullptr || gst_caps_is_empty(caps) ? nullptr : gst_caps_get_structure(caps, 0U);
-            if (buffer == nullptr || gst_buffer_get_size(buffer) == 0U || !GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(buffer)) ||
-                    structure == nullptr || !gst_structure_has_name(structure, "video/x-raw") ||
-                    !gst_structure_get_int(structure, "width", &width) || !gst_structure_get_int(structure, "height", &height) ||
+            const GstStructure* structure = caps == nullptr || gst_caps_is_empty(caps)
+                                                    ? nullptr
+                                                    : gst_caps_get_structure(caps, 0U);
+            if (buffer == nullptr || gst_buffer_get_size(buffer) == 0U ||
+                    !GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(buffer)) || structure == nullptr ||
+                    !gst_structure_has_name(structure, "video/x-raw") ||
+                    !gst_structure_get_int(structure, "width", &width) ||
+                    !gst_structure_get_int(structure, "height", &height) ||
                     (GST_CLOCK_TIME_IS_VALID(last_pts) && GST_BUFFER_PTS(buffer) < last_pts))
             {
                 valid = false;
@@ -238,11 +261,12 @@ struct Receiver
             }
             gst_sample_unref(sample);
         }
-        std::printf("receiver_decoded_frames=%u interval_s=%u width=%d height=%d first_pts_ns=%llu last_pts_ns=%llu\n", frames,
-                seconds, width, height, static_cast<unsigned long long>(first_pts), static_cast<unsigned long long>(last_pts));
+        std::printf("receiver_decoded_frames=%u interval_s=%u width=%d height=%d first_pts_ns=%llu "
+                    "last_pts_ns=%llu\n",
+                frames, seconds, width, height, static_cast<unsigned long long>(first_pts),
+                static_cast<unsigned long long>(last_pts));
         return valid && frames > 0U;
     }
-
 };
 
 struct HalSession
@@ -355,9 +379,7 @@ bool active_mode_contract()
     }
 
     const auto rejected_by_both = [&](const camstream_camera_stream_config_v1& active)
-    {
-        return !local.accepts(active, error) && !network.accepts(active, error);
-    };
+    { return !local.accepts(active, error) && !network.accepts(active, error); };
     camstream_camera_stream_config_v1 invalid = valid;
     invalid.abi_version = 0U;
     if (!rejected_by_both(invalid))
@@ -425,8 +447,13 @@ bool active_mode_contract()
 bool local_regression(const std::string& backend, const std::string& plugin)
 {
     camstream::CameraService service;
-    return service.configure(backend, plugin, request()).success && service.start().success && wait_for_frames(service, 3U) &&
-           service.stop().success && service.status().state == camstream::CameraServiceState::Idle;
+    return expect_stage(service.configure(backend, plugin, request()).success, "local", 1U,
+                   "Configure") &&
+           expect_stage(service.start().success, "local", 1U, "Start") &&
+           expect_stage(wait_for_frames(service, 3U), "local", 1U, "wait") &&
+           expect_stage(service.stop().success, "local", 1U, "Stop") &&
+           expect_stage(service.status().state == camstream::CameraServiceState::Idle, "local", 1U,
+                   "final Status");
 }
 
 bool network_loopback(const std::string& backend, const std::string& plugin)
@@ -434,24 +461,32 @@ bool network_loopback(const std::string& backend, const std::string& plugin)
     Receiver receiver;
     if (!receiver.open())
     {
-        return false;
+        return expect_stage(false, "RTP/JPEG", 1U, "receiver setup");
     }
     const std::uint16_t port = receiver.port;
     camstream::CameraService service(network_output(port));
     for (unsigned cycle = 0U; cycle < 2U; ++cycle)
     {
-        if (!service.configure(backend, plugin, request()).success || !service.start().success ||
-                !wait_for_frames(service, 3U) || !receiver.pull_frames(2U) || !service.stop().success ||
-                service.status().state != camstream::CameraServiceState::Idle)
+        const unsigned cycle_number = cycle + 1U;
+        if (!expect_stage(service.configure(backend, plugin, request()).success, "RTP/JPEG",
+                    cycle_number, "Configure") ||
+                !expect_stage(service.start().success, "RTP/JPEG", cycle_number, "Start") ||
+                !expect_stage(wait_for_frames(service, 3U), "RTP/JPEG", cycle_number, "wait") ||
+                !expect_stage(
+                        receiver.pull_frames(2U), "RTP/JPEG", cycle_number, "receive/decode") ||
+                !expect_stage(service.stop().success, "RTP/JPEG", cycle_number, "Stop") ||
+                !expect_stage(service.status().state == camstream::CameraServiceState::Idle,
+                        "RTP/JPEG", cycle_number, "final Status"))
         {
             return false;
         }
         if (cycle == 0U)
         {
-            receiver.close(); // Discard jitterbuffer and decoder state from the previous RTP session.
+            receiver.close(); // Discard jitterbuffer and decoder state from the previous RTP
+                              // session.
             if (!receiver.open(port))
             {
-                return false;
+                return expect_stage(false, "RTP/JPEG", cycle_number, "receiver restart");
             }
         }
     }
@@ -461,8 +496,11 @@ bool network_loopback(const std::string& backend, const std::string& plugin)
 bool no_receiver(const std::string& backend, const std::string& plugin)
 {
     camstream::CameraService service(network_output(50082U));
-    return service.configure(backend, plugin, request()).success && service.start().success && wait_for_frames(service, 3U) &&
-           service.stop().success;
+    return expect_stage(service.configure(backend, plugin, request()).success, "no receiver", 1U,
+                   "Configure") &&
+           expect_stage(service.start().success, "no receiver", 1U, "Start") &&
+           expect_stage(wait_for_frames(service, 3U), "no receiver", 1U, "wait") &&
+           expect_stage(service.stop().success, "no receiver", 1U, "Stop");
 }
 
 bool fault_cleanup(const std::string& backend, const std::string& plugin)
@@ -476,7 +514,8 @@ bool fault_cleanup(const std::string& backend, const std::string& plugin)
     std::string error;
     camstream_camera_stream_config_v1 unsupported = session.active;
     unsupported.width = 66U;
-    if (controller.accepts(unsupported, error) || controller.start(session.camera, unsupported, plugin, error))
+    if (controller.accepts(unsupported, error) ||
+            controller.start(session.camera, unsupported, plugin, error))
     {
         return false;
     }
@@ -525,25 +564,41 @@ int main(int argc, char* argv[])
             return 2;
         }
         gst_init(nullptr, nullptr);
+
         Receiver receiver;
-        return receiver.open(static_cast<std::uint16_t>(port)) && receiver.measure(static_cast<unsigned>(seconds)) ? 0 : 1;
+        if (!receiver.open(static_cast<std::uint16_t>(port)) ||
+                !receiver.measure(static_cast<unsigned>(seconds)))
+        {
+            return 1;
+        }
+        return 0;
     }
     if (argc != 3 && argc != 4)
     {
         return 2;
     }
     gst_init(nullptr, nullptr);
+
     const std::string backend = argv[1];
     const std::string plugin = argv[2];
     if (argc == 4)
     {
-        return std::strcmp(argv[3], "--missing-encoder") == 0 && expect(missing_encoder(backend, plugin), "missing encoder cleanup") ? 0 : 1;
+        if (std::strcmp(argv[3], "--missing-encoder") != 0 ||
+                !expect(missing_encoder(backend, plugin), "missing encoder cleanup"))
+        {
+            return 1;
+        }
+        return 0;
     }
-    return expect(invalid_settings(), "media settings validation") && expect(active_mode_contract(), "active mode contract") &&
-                   expect(local_regression(backend, plugin), "default local mode") &&
-                   expect(network_loopback(backend, plugin), "RTP/JPEG loopback and restart") &&
-                   expect(no_receiver(backend, plugin), "sender status without receiver") &&
-                   expect(fault_cleanup(backend, plugin), "caps/link/state cleanup")
-                   ? 0
-                   : 1;
+
+    if (!expect(invalid_settings(), "media settings validation") ||
+            !expect(active_mode_contract(), "active mode contract") ||
+            !expect(local_regression(backend, plugin), "default local mode") ||
+            !expect(network_loopback(backend, plugin), "RTP/JPEG loopback and restart") ||
+            !expect(no_receiver(backend, plugin), "sender status without receiver") ||
+            !expect(fault_cleanup(backend, plugin), "caps/link/state cleanup"))
+    {
+        return 1;
+    }
+    return 0;
 }

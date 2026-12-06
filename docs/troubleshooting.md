@@ -4,12 +4,14 @@ Diagnose the [system journey](architecture.md#complete-operational-lifecycle) fr
 
 | Symptom | Last successful stage; responsible component | Diagnostic or source-verified log marker | Expected observation and next action |
 |---|---|---|---|
-| No capture node or intermittent disconnect | Boot; Linux USB/`uvcvideo` | Board `dmesg \| grep -Ei 'usb\|musb\|uvcvideo\|video'` | Identify a Video Capture node and preserve reset timestamps; check power/USB before application changes |
-| Backend fails to load | Server process; HAL Backend Runtime | Service log `dlopen failed for backend` or `invalid backend binding`; inspect target `ldd` | A compatible module logs `loaded backend ... through SPI v2 binding`; check module path and target library closure |
-| Capability or Configure fails | Logical mapping or Open; V4L2 Device/Config/Stream | `v4l2-ctl --list-devices`; log `VIDIOC_QUERYCAP`, `VIDIOC_S_FMT` or `buffers ready source=` | Confirm a capture node and supported active mode; inspect the first ioctl/errno failure, not only requested FPS |
-| Start succeeds but frames stop | Configured/Start; V4L2 Stream and `camstreamsrc` | `status`; log `VIDIOC_DQBUF reported a recoverable frame error` or `HAL release_frame failed; token retained for session cleanup` | Check local frame count and token cleanup; retain ownership on failed release, inspect USB logs |
-| Pipeline faults or Stop fails | Capture; GStreamerController/CameraService | `gst-inspect-1.0`; log `start failed:`, `bus error:` or `pending HAL frame release or source unbind failed` | Check element factories, bus error and quiescence before HAL teardown |
-| No Ubuntu image | Board sender; network/receiver | Board media config and Ubuntu `gst-launch-1.0 -v` caps/errors | Match destination/port, then count decoded receiver frames; sender state alone is insufficient |
+| No capture node or intermittent disconnect | Hardware/USB and kernel `uvcvideo` | Board `dmesg \| grep -Ei 'usb\|musb\|uvcvideo\|video'` | Identify a Video Capture node and preserve reset timestamps; check power/USB before application changes |
+| Capture node exists, but mode negotiation fails | Kernel V4L2 interface and userspace backend | `v4l2-ctl --list-devices`; backend `VIDIOC_QUERYCAP`/`VIDIOC_S_FMT` error and `errno` | Confirm the correct capture node, actual supported mode and first failed ioctl |
+| Backend fails to load | HAL Backend Runtime and module binding | Service log `dlopen failed for backend` or `invalid backend binding`; inspect target `ldd` | A compatible module logs `loaded backend ... through SPI v2 binding`; check module path and target library closure |
+| Frames stop or release fails | V4L2 Stream, HAL token mapping and source | `status`; `VIDIOC_DQBUF reported a recoverable frame error` or `HAL release_frame failed; token retained for session cleanup` | Inspect queue/release status and USB logs; do not treat failed release as successful ownership transfer |
+| Pipeline faults or Stop fails | GStreamerController and `camstreamsrc` | `gst-inspect-1.0`; `start failed:`, `bus error:` or `pending HAL frame release or source unbind failed` | Check factories, bus error and quiescence before HAL teardown |
+| RPC unavailable or stale generation | CameraService, gRPC server and client | Process/listener check, `status`, `last_operation` and `last_error` | Verify listener address and reconcile Status before retrying a mutation |
+| Sender runs, but UDP does not reach Ubuntu | Board network and receiver route/firewall | `RVM_MEDIA_HOST`, `RVM_MEDIA_PORT`, interface address and route | Match numeric destination and UDP port; do not infer delivery from Start or a sender frame counter |
+| UDP arrives, but no decoded image | Ubuntu RTP/JPEG receiver | `gst-launch-1.0 -v` caps/errors or test receiver decoded count | Check RTP caps, depayload and decoder before changing camera configuration |
 
 The quoted markers are substrings of the current [Runtime](../libs/camera-hal/src/camera_backend_runtime.c), [V4L2](../backends/camera/v4l2/src/v4l2_stream.c), [source](../plugins/camstreamsrc/src/camstreamsrc.c) and [controller](../libs/gstreamer-controller/src/gstreamer_controller.cpp) messages; they are not a complete log catalog. A missing marker does not prove a component succeeded.
 
@@ -67,7 +69,7 @@ ip -4 -o addr show dev wlan0 | grep ' inet ' || exit 1
 ip -4 route show dev wlan0
 ```
 
-An init exit status alone does not prove association; association does not prove DHCP or a route to Ubuntu. If association fails, inspect interface/driver and `wpa_supplicant` diagnostics without revealing secrets. If DHCP fails, inspect `udhcpc` and network policy before changing the camera pipeline. The Pi script cleanup limitation is recorded in [verification](verification.md#open-risks-and-release-decisions).
+An init exit status alone does not prove association; association does not prove DHCP or a route to Ubuntu. If association fails, inspect interface/driver and `wpa_supplicant` diagnostics without revealing secrets. If DHCP fails, inspect `udhcpc` and network policy before changing the camera pipeline. The Pi Wi-Fi source correction and pending target verification are recorded in [verification](verification.md#open-risks-and-release-decisions).
 
 ## Backend, HAL and plugin loading
 

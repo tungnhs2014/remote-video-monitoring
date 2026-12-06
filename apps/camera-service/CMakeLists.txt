@@ -9,15 +9,15 @@ TARGET_LINK_LIBRARIES(camstream-camera-service PUBLIC
     PRIVATE camstream::common-log)
 
 IF(BUILD_TESTING AND CAMSTREAM_ENABLE_GRPC)
-    TARGET_COMPILE_DEFINITIONS(camstream-camera-service PUBLIC CAMSTREAM_M6_TESTING)
+    TARGET_COMPILE_DEFINITIONS(camstream-camera-service PUBLIC CAMSTREAM_CONTROL_TESTING)
 ENDIF()
 
 IF(BUILD_TESTING)
-    ADD_EXECUTABLE(camstream-m5-service-smoke tests/m5_service_smoke.cpp)
+    ADD_EXECUTABLE(camstream-service-diagnostic tests/service_diagnostic.cpp)
 
-    TARGET_COMPILE_FEATURES(camstream-m5-service-smoke PRIVATE cxx_std_17)
-    TARGET_COMPILE_OPTIONS(camstream-m5-service-smoke PRIVATE -Wall -Wextra -Wpedantic)
-    TARGET_LINK_LIBRARIES(camstream-m5-service-smoke PRIVATE camstream::camera-service)
+    TARGET_COMPILE_FEATURES(camstream-service-diagnostic PRIVATE cxx_std_17)
+    TARGET_COMPILE_OPTIONS(camstream-service-diagnostic PRIVATE -Wall -Wextra -Wpedantic)
+    TARGET_LINK_LIBRARIES(camstream-service-diagnostic PRIVATE camstream::camera-service)
 
-    INSTALL(TARGETS camstream-m5-service-smoke RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    INSTALL(TARGETS camstream-service-diagnostic RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 ENDIF()

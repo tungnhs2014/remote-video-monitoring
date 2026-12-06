@@ -77,12 +77,14 @@ static camstream_camera_status_t fault_open(camstream_camera_instance* instance,
         return CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED;
     }
     instance->opened = true;
-    instance->fail_release_once = strcmp(source, "release-fail") == 0 || strcmp(source, "invalid-frame") == 0 ||
+    instance->fail_release_once = strcmp(source, "release-fail") == 0 ||
+                                  strcmp(source, "invalid-frame") == 0 ||
                                   strcmp(source, "gated-release") == 0;
     instance->invalid_frame = strcmp(source, "invalid-frame") == 0;
     instance->fail_acquire = strcmp(source, "acquire-fail") == 0;
     instance->wait_timeout = strcmp(source, "wait-timeout") == 0;
-    instance->blocked_wait = strcmp(source, "blocked-wait") == 0 || strcmp(source, "gated-release") == 0;
+    instance->blocked_wait =
+            strcmp(source, "blocked-wait") == 0 || strcmp(source, "gated-release") == 0;
     instance->gated_release = strcmp(source, "gated-release") == 0;
     atomic_store_explicit(&release_failed, false, memory_order_release);
     if (instance->blocked_wait)
@@ -140,8 +142,8 @@ static void fill_configuration(camstream_camera_stream_config_v1* configuration,
     configuration->frame_rate_denominator = 1U;
 }
 
-static camstream_camera_status_t fault_get_configuration(
-        camstream_camera_instance* instance, uint32_t index, camstream_camera_stream_config_v1* configuration)
+static camstream_camera_status_t fault_get_configuration(camstream_camera_instance* instance,
+        uint32_t index, camstream_camera_stream_config_v1* configuration)
 {
     if (instance == NULL || configuration == NULL)
     {
@@ -155,18 +157,39 @@ static camstream_camera_status_t fault_get_configuration(
     {
         return CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT;
     }
-    fill_configuration(configuration, instance->invalid_frame   ? "invalid-frame"
-                                      : instance->fail_acquire  ? "acquire-fail"
-                                      : instance->wait_timeout  ? "wait-timeout"
-                                      : instance->gated_release ? "gated-release"
-                                      : instance->blocked_wait  ? "blocked-wait"
-                                      : instance->padded        ? "padded"
-                                                                : "release-fail");
+    const char* source = "release-fail";
+    if (instance->invalid_frame)
+    {
+        source = "invalid-frame";
+    }
+    else if (instance->fail_acquire)
+    {
+        source = "acquire-fail";
+    }
+    else if (instance->wait_timeout)
+    {
+        source = "wait-timeout";
+    }
+    else if (instance->gated_release)
+    {
+        source = "gated-release";
+    }
+    else if (instance->blocked_wait)
+    {
+        source = "blocked-wait";
+    }
+    else if (instance->padded)
+    {
+        source = "padded";
+    }
+
+    fill_configuration(configuration, source);
     return CAMSTREAM_CAMERA_STATUS_OK;
 }
 
 static camstream_camera_status_t fault_configure(camstream_camera_instance* instance,
-        const camstream_camera_stream_config_v1* requested, camstream_camera_stream_config_v1* active)
+        const camstream_camera_stream_config_v1* requested,
+        camstream_camera_stream_config_v1* active)
 {
     if (instance == NULL || requested == NULL || active == NULL)
     {
@@ -179,7 +202,8 @@ static camstream_camera_status_t fault_configure(camstream_camera_instance* inst
     fill_configuration(active, requested->source_identifier);
     if (strcmp(requested->source_identifier, "unsupported-active") == 0)
     {
-        active->width = 3U; // HAL accepts this mode, while camstreamsrc cannot publish packed YUYV with odd width.
+        active->width = 3U; // HAL accepts this mode, while camstreamsrc cannot publish packed YUYV
+                            // with odd width.
     }
     instance->configured = true;
     return CAMSTREAM_CAMERA_STATUS_OK;
@@ -199,7 +223,8 @@ static camstream_camera_status_t fault_start(camstream_camera_instance* instance
     return CAMSTREAM_CAMERA_STATUS_OK;
 }
 
-static camstream_camera_status_t fault_wait(camstream_camera_instance* instance, uint32_t timeout_ms)
+static camstream_camera_status_t fault_wait(
+        camstream_camera_instance* instance, uint32_t timeout_ms)
 {
     if (instance == NULL)
     {
@@ -212,25 +237,29 @@ static camstream_camera_status_t fault_wait(camstream_camera_instance* instance,
     if (instance->blocked_wait && instance->next_sequence > 0U)
     {
         atomic_store_explicit(&blocked_wait_active, true, memory_order_release);
-        for (uint32_t attempt = 0U;
-                attempt < 5000U && !atomic_load_explicit(&blocked_wait_release, memory_order_acquire); ++attempt)
+        for (uint32_t attempt = 0U; attempt < 5000U && !atomic_load_explicit(&blocked_wait_release,
+                                                               memory_order_acquire);
+                ++attempt)
         {
             const struct timespec delay = {.tv_sec = 0, .tv_nsec = 1000000L};
             nanosleep(&delay, NULL);
         }
         atomic_store_explicit(&blocked_wait_active, false, memory_order_release);
-        return instance->gated_release ? CAMSTREAM_CAMERA_STATUS_OK : CAMSTREAM_CAMERA_STATUS_TIMEOUT;
+        return instance->gated_release ? CAMSTREAM_CAMERA_STATUS_OK
+                                       : CAMSTREAM_CAMERA_STATUS_TIMEOUT;
     }
     if (instance->wait_timeout)
     {
-        struct timespec delay = {.tv_sec = timeout_ms / 1000U, .tv_nsec = (long)(timeout_ms % 1000U) * 1000000L};
+        struct timespec delay = {
+                .tv_sec = timeout_ms / 1000U, .tv_nsec = (long)(timeout_ms % 1000U) * 1000000L};
         nanosleep(&delay, NULL);
         return CAMSTREAM_CAMERA_STATUS_TIMEOUT;
     }
     return CAMSTREAM_CAMERA_STATUS_OK;
 }
 
-static camstream_camera_status_t fault_acquire(camstream_camera_instance* instance, camstream_camera_frame_v1* frame)
+static camstream_camera_status_t fault_acquire(
+        camstream_camera_instance* instance, camstream_camera_frame_v1* frame)
 {
     if (instance == NULL || frame == NULL)
     {
@@ -265,7 +294,8 @@ static camstream_camera_status_t fault_acquire(camstream_camera_instance* instan
         memset(instance->payload, 0xee, sizeof(instance->payload));
         for (uint32_t index = 0U; index < 8U; ++index)
         {
-            instance->payload[index + (index >= 4U ? 4U : 0U)] = (uint8_t)(frame->sequence_number + index);
+            instance->payload[index + (index >= 4U ? 4U : 0U)] =
+                    (uint8_t)(frame->sequence_number + index);
         }
     }
     instance->outstanding = true;
@@ -306,7 +336,8 @@ static camstream_camera_status_t fault_stop(camstream_camera_instance* instance)
     return CAMSTREAM_CAMERA_STATUS_OK;
 }
 
-static camstream_camera_status_t fault_get_error(camstream_camera_instance* instance, char* buffer, uint32_t size)
+static camstream_camera_status_t fault_get_error(
+        camstream_camera_instance* instance, char* buffer, uint32_t size)
 {
     if (instance == NULL || buffer == NULL || size == 0U)
     {

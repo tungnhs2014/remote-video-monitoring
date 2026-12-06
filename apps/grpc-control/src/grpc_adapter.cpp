@@ -44,16 +44,24 @@ void fill_mode(const camstream_camera_stream_config_v1& source, StreamMode* targ
 {
     target->set_width(source.width);
     target->set_height(source.height);
-    target->set_pixel_format(source.pixel_format == CAMSTREAM_CAMERA_PIXEL_FORMAT_YUYV ? PIXEL_FORMAT_YUYV : PIXEL_FORMAT_UNSPECIFIED);
+    target->set_pixel_format(source.pixel_format == CAMSTREAM_CAMERA_PIXEL_FORMAT_YUYV
+                                     ? PIXEL_FORMAT_YUYV
+                                     : PIXEL_FORMAT_UNSPECIFIED);
     target->mutable_frame_rate()->set_numerator(source.frame_rate_numerator);
     target->mutable_frame_rate()->set_denominator(source.frame_rate_denominator);
 }
 
 bool valid_mode(const StreamMode& mode)
 {
-    return mode.pixel_format() == PIXEL_FORMAT_YUYV && mode.width() != 0U && mode.width() <= maximum_dimension && mode.height() != 0U &&
-           mode.height() <= maximum_dimension && mode.has_frame_rate() && mode.frame_rate().numerator() != 0U &&
-           mode.frame_rate().numerator() <= maximum_fps_numerator && mode.frame_rate().denominator() != 0U &&
+    if (mode.pixel_format() != PIXEL_FORMAT_YUYV || mode.width() == 0U ||
+            mode.width() > maximum_dimension || mode.height() == 0U ||
+            mode.height() > maximum_dimension || !mode.has_frame_rate())
+    {
+        return false;
+    }
+    return mode.frame_rate().numerator() != 0U &&
+           mode.frame_rate().numerator() <= maximum_fps_numerator &&
+           mode.frame_rate().denominator() != 0U &&
            mode.frame_rate().denominator() <= maximum_fps_denominator;
 }
 
@@ -91,13 +99,22 @@ CameraOperation wire_operation(CameraServiceOperation operation)
     return CAMERA_OPERATION_UNSPECIFIED;
 }
 
-template <typename Action> grpc::Status invoke(const char* operation, grpc::ServerContext* context, Action&& action)
+template <typename Action>
+grpc::Status invoke(const char* operation, grpc::ServerContext* context, Action&& action)
 {
     const auto started = std::chrono::steady_clock::now();
     grpc::Status result;
     try
     {
-        result = context->IsCancelled() ? grpc::Status(grpc::StatusCode::CANCELLED, "request cancelled before execution") : action();
+        if (context->IsCancelled())
+        {
+            result =
+                    grpc::Status(grpc::StatusCode::CANCELLED, "request cancelled before execution");
+        }
+        else
+        {
+            result = action();
+        }
     }
     catch (const std::exception& error)
     {
@@ -109,15 +126,17 @@ template <typename Action> grpc::Status invoke(const char* operation, grpc::Serv
         CAM_LOGE("operation=%s unknown exception", operation);
         result = grpc::Status(grpc::StatusCode::INTERNAL, "internal camera service error");
     }
-    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - started);
     if (result.ok())
     {
-        CAM_LOGI("operation=%s outcome=OK duration_ms=%lld", operation, static_cast<long long>(elapsed.count()));
+        CAM_LOGI("operation=%s outcome=OK duration_ms=%lld", operation,
+                static_cast<long long>(elapsed.count()));
     }
     else
     {
-        CAM_LOGW("operation=%s outcome=%d duration_ms=%lld", operation, static_cast<int>(result.error_code()),
-                static_cast<long long>(elapsed.count()));
+        CAM_LOGW("operation=%s outcome=%d duration_ms=%lld", operation,
+                static_cast<int>(result.error_code()), static_cast<long long>(elapsed.count()));
     }
     return result;
 }
@@ -127,14 +146,15 @@ template <typename Action> grpc::Status invoke(const char* operation, grpc::Serv
 CameraControlAdapter::CameraControlAdapter(CameraService& service, CameraControlSettings settings)
     : service_(service), settings_(std::move(settings))
 {
-    if (settings_.backend_path.empty() || settings_.plugin_path.empty() || settings_.source_identifier.empty() ||
+    if (settings_.backend_path.empty() || settings_.plugin_path.empty() ||
+            settings_.source_identifier.empty() ||
             settings_.source_identifier.size() >= CAMSTREAM_CAMERA_MAX_SOURCE_ID_SIZE)
     {
         throw std::invalid_argument("server camera mapping is incomplete or oversized");
     }
 }
 
-#ifdef CAMSTREAM_M6_TESTING
+#ifdef CAMSTREAM_CONTROL_TESTING
 void CameraControlAdapter::set_after_commit_hook(std::function<void(const char*)> hook)
 {
     after_commit_hook_ = std::move(hook);
@@ -211,7 +231,8 @@ void CameraControlAdapter::fill_status(const CameraServiceStatus& status, Camera
     }
 }
 
-grpc::Status CameraControlAdapter::ListCameras(grpc::ServerContext* context, const ListCamerasRequest* request, ListCamerasReply* reply)
+grpc::Status CameraControlAdapter::ListCameras(
+        grpc::ServerContext* context, const ListCamerasRequest* request, ListCamerasReply* reply)
 {
     (void)request;
     return invoke("ListCameras", context,
@@ -224,7 +245,8 @@ grpc::Status CameraControlAdapter::ListCameras(grpc::ServerContext* context, con
             });
 }
 
-grpc::Status CameraControlAdapter::GetCapabilities(grpc::ServerContext* context, const CameraRequest* request, GetCapabilitiesReply* reply)
+grpc::Status CameraControlAdapter::GetCapabilities(
+        grpc::ServerContext* context, const CameraRequest* request, GetCapabilitiesReply* reply)
 {
     return invoke("GetCapabilities", context,
             [&]()
@@ -234,7 +256,8 @@ grpc::Status CameraControlAdapter::GetCapabilities(grpc::ServerContext* context,
                 {
                     return identity;
                 }
-                const CameraServiceCapabilities capabilities = service_.discover(settings_.backend_path, settings_.source_identifier);
+                const CameraServiceCapabilities capabilities =
+                        service_.discover(settings_.backend_path, settings_.source_identifier);
                 const grpc::Status result = map_result(capabilities.result);
                 if (!result.ok())
                 {
@@ -246,7 +269,8 @@ grpc::Status CameraControlAdapter::GetCapabilities(grpc::ServerContext* context,
                 {
                     if (mode.pixel_format != CAMSTREAM_CAMERA_PIXEL_FORMAT_YUYV)
                     {
-                        return grpc::Status(grpc::StatusCode::INTERNAL, "unsupported HAL capability format");
+                        return grpc::Status(
+                                grpc::StatusCode::INTERNAL, "unsupported HAL capability format");
                     }
                     fill_mode(mode, reply->add_modes());
                 }
@@ -254,7 +278,8 @@ grpc::Status CameraControlAdapter::GetCapabilities(grpc::ServerContext* context,
             });
 }
 
-grpc::Status CameraControlAdapter::GetStatus(grpc::ServerContext* context, const CameraRequest* request, CameraStatus* reply)
+grpc::Status CameraControlAdapter::GetStatus(
+        grpc::ServerContext* context, const CameraRequest* request, CameraStatus* reply)
 {
     return invoke("GetStatus", context,
             [&]()
@@ -269,7 +294,8 @@ grpc::Status CameraControlAdapter::GetStatus(grpc::ServerContext* context, const
             });
 }
 
-grpc::Status CameraControlAdapter::ConfigureCamera(grpc::ServerContext* context, const ConfigureCameraRequest* request, CameraStatus* reply)
+grpc::Status CameraControlAdapter::ConfigureCamera(
+        grpc::ServerContext* context, const ConfigureCameraRequest* request, CameraStatus* reply)
 {
     return invoke("ConfigureCamera", context,
             [&]()
@@ -279,34 +305,39 @@ grpc::Status CameraControlAdapter::ConfigureCamera(grpc::ServerContext* context,
                 {
                     return identity;
                 }
-                if (request->generation_precondition_case() != ConfigureCameraRequest::kExpectedGeneration)
+                if (request->generation_precondition_case() !=
+                        ConfigureCameraRequest::kExpectedGeneration)
                 {
-                    return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "expected_generation is required");
+                    return grpc::Status(
+                            grpc::StatusCode::INVALID_ARGUMENT, "expected_generation is required");
                 }
                 if (!request->has_requested() || !valid_mode(request->requested()))
                 {
-                    return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "invalid YUYV dimensions or rational frame rate");
+                    return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                            "invalid YUYV dimensions or rational frame rate");
                 }
                 camstream_camera_stream_config_v1 mode{};
                 mode.abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1;
                 mode.struct_size = sizeof(mode);
-                std::memcpy(mode.source_identifier, settings_.source_identifier.c_str(), settings_.source_identifier.size() + 1U);
+                std::memcpy(mode.source_identifier, settings_.source_identifier.c_str(),
+                        settings_.source_identifier.size() + 1U);
                 mode.width = request->requested().width();
                 mode.height = request->requested().height();
                 mode.pixel_format = CAMSTREAM_CAMERA_PIXEL_FORMAT_YUYV;
                 mode.frame_rate_numerator = request->requested().frame_rate().numerator();
                 mode.frame_rate_denominator = request->requested().frame_rate().denominator();
 
-                const CameraServiceResult result =
-                        service_.configure(settings_.backend_path, settings_.plugin_path, mode, request->expected_generation());
+                const CameraServiceResult result = service_.configure(settings_.backend_path,
+                        settings_.plugin_path, mode, request->expected_generation());
                 const grpc::Status mapped = map_result(result);
                 if (!mapped.ok())
                 {
                     return mapped;
                 }
-                CAM_LOGI("camera=camera0 operation=ConfigureCamera generation=%llu state=configured",
+                CAM_LOGI(
+                        "camera=camera0 operation=ConfigureCamera generation=%llu state=configured",
                         static_cast<unsigned long long>(result.committed_status->generation));
-#ifdef CAMSTREAM_M6_TESTING
+#ifdef CAMSTREAM_CONTROL_TESTING
                 if (after_commit_hook_)
                 {
                     after_commit_hook_("ConfigureCamera");
@@ -314,14 +345,16 @@ grpc::Status CameraControlAdapter::ConfigureCamera(grpc::ServerContext* context,
 #endif
                 if (context->IsCancelled())
                 {
-                    return grpc::Status(grpc::StatusCode::CANCELLED, "configuration committed; query GetStatus");
+                    return grpc::Status(grpc::StatusCode::CANCELLED,
+                            "configuration committed; query GetStatus");
                 }
                 fill_status(*result.committed_status, reply);
                 return grpc::Status::OK;
             });
 }
 
-grpc::Status CameraControlAdapter::StartStream(grpc::ServerContext* context, const TransitionRequest* request, CameraStatus* reply)
+grpc::Status CameraControlAdapter::StartStream(
+        grpc::ServerContext* context, const TransitionRequest* request, CameraStatus* reply)
 {
     return invoke("StartStream", context,
             [&]()
@@ -331,9 +364,11 @@ grpc::Status CameraControlAdapter::StartStream(grpc::ServerContext* context, con
                 {
                     return identity;
                 }
-                if (request->generation_precondition_case() != TransitionRequest::kExpectedGeneration)
+                if (request->generation_precondition_case() !=
+                        TransitionRequest::kExpectedGeneration)
                 {
-                    return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "expected_generation is required");
+                    return grpc::Status(
+                            grpc::StatusCode::INVALID_ARGUMENT, "expected_generation is required");
                 }
                 const CameraServiceResult result = service_.start(request->expected_generation());
                 const grpc::Status mapped = map_result(result);
@@ -343,7 +378,7 @@ grpc::Status CameraControlAdapter::StartStream(grpc::ServerContext* context, con
                 }
                 CAM_LOGI("camera=camera0 operation=StartStream generation=%llu state=streaming",
                         static_cast<unsigned long long>(result.committed_status->generation));
-#ifdef CAMSTREAM_M6_TESTING
+#ifdef CAMSTREAM_CONTROL_TESTING
                 if (after_commit_hook_)
                 {
                     after_commit_hook_("StartStream");
@@ -351,14 +386,16 @@ grpc::Status CameraControlAdapter::StartStream(grpc::ServerContext* context, con
 #endif
                 if (context->IsCancelled())
                 {
-                    return grpc::Status(grpc::StatusCode::CANCELLED, "start committed; query GetStatus");
+                    return grpc::Status(
+                            grpc::StatusCode::CANCELLED, "start committed; query GetStatus");
                 }
                 fill_status(*result.committed_status, reply);
                 return grpc::Status::OK;
             });
 }
 
-grpc::Status CameraControlAdapter::StopStream(grpc::ServerContext* context, const TransitionRequest* request, CameraStatus* reply)
+grpc::Status CameraControlAdapter::StopStream(
+        grpc::ServerContext* context, const TransitionRequest* request, CameraStatus* reply)
 {
     return invoke("StopStream", context,
             [&]()
@@ -368,9 +405,11 @@ grpc::Status CameraControlAdapter::StopStream(grpc::ServerContext* context, cons
                 {
                     return identity;
                 }
-                if (request->generation_precondition_case() != TransitionRequest::kExpectedGeneration)
+                if (request->generation_precondition_case() !=
+                        TransitionRequest::kExpectedGeneration)
                 {
-                    return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "expected_generation is required");
+                    return grpc::Status(
+                            grpc::StatusCode::INVALID_ARGUMENT, "expected_generation is required");
                 }
                 const CameraServiceResult result = service_.stop(request->expected_generation());
                 const grpc::Status mapped = map_result(result);
@@ -382,7 +421,8 @@ grpc::Status CameraControlAdapter::StopStream(grpc::ServerContext* context, cons
                         static_cast<unsigned long long>(result.committed_status->generation));
                 if (context->IsCancelled())
                 {
-                    return grpc::Status(grpc::StatusCode::CANCELLED, "stop committed; query GetStatus");
+                    return grpc::Status(
+                            grpc::StatusCode::CANCELLED, "stop committed; query GetStatus");
                 }
                 fill_status(*result.committed_status, reply);
                 return grpc::Status::OK;

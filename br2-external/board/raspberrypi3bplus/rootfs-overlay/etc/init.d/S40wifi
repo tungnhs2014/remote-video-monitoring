@@ -76,7 +76,10 @@ stop_pid()
     else
         state=$?
         if [ "$state" -eq 1 ]; then
-            rm -f "$pid_file"
+            if ! rm -f "$pid_file"; then
+                echo "Wi-Fi: cannot remove stale $kind PID file" >&2
+                return 1
+            fi
             return 0
         fi
         echo "Wi-Fi: refusing to stop an unowned $kind PID" >&2
@@ -98,7 +101,10 @@ stop_pid()
         count=$((count + 1))
     done
 
-    rm -f "$pid_file"
+    if ! rm -f "$pid_file"; then
+        echo "Wi-Fi: cannot remove $kind PID file" >&2
+        return 1
+    fi
 }
 
 wait_for_interface()
@@ -146,23 +152,35 @@ start()
         fi
     fi
 
-    mkdir -p /run/wpa_supplicant
+    if ! mkdir -p /run/wpa_supplicant; then
+        echo "Wi-Fi: cannot prepare wpa_supplicant runtime directory" >&2
+        return 1
+    fi
     ip link set "$IFACE" up || return 1
     started_wpa=0
     if [ "$wpa_running" -eq 0 ]; then
-        rm -f "$WPA_PID"
+        if ! rm -f "$WPA_PID"; then
+            echo "Wi-Fi: cannot remove stale wpa_supplicant PID file" >&2
+            return 1
+        fi
         if ! wpa_supplicant -B -P "$WPA_PID" -D nl80211 -i "$IFACE" -c "$CONF"; then
-            stop_pid "$WPA_PID" wpa_supplicant || return 1
+            stop_pid "$WPA_PID" wpa_supplicant || echo "Wi-Fi: WPA cleanup failed" >&2
             return 1
         fi
         started_wpa=1
     fi
     if [ "$dhcp_running" -eq 0 ]; then
-        rm -f "$DHCP_PID"
-        if ! udhcpc -b -p "$DHCP_PID" -i "$IFACE"; then
-            stop_pid "$DHCP_PID" udhcpc || true
+        if ! rm -f "$DHCP_PID"; then
+            echo "Wi-Fi: cannot remove stale udhcpc PID file" >&2
             if [ "$started_wpa" -eq 1 ]; then
-                stop_pid "$WPA_PID" wpa_supplicant || true
+                stop_pid "$WPA_PID" wpa_supplicant || echo "Wi-Fi: WPA cleanup failed" >&2
+            fi
+            return 1
+        fi
+        if ! udhcpc -b -p "$DHCP_PID" -i "$IFACE"; then
+            stop_pid "$DHCP_PID" udhcpc || echo "Wi-Fi: DHCP cleanup failed" >&2
+            if [ "$started_wpa" -eq 1 ]; then
+                stop_pid "$WPA_PID" wpa_supplicant || echo "Wi-Fi: WPA cleanup failed" >&2
             fi
             return 1
         fi

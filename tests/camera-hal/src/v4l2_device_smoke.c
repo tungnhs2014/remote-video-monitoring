@@ -13,7 +13,8 @@ enum
     STREAMING_WAIT_TIMEOUT_MS = 500U
 };
 
-static void print_error(camstream_camera* camera, const char* operation, camstream_camera_status_t status)
+static void print_error(
+        camstream_camera* camera, const char* operation, camstream_camera_status_t status)
 {
     char error[256] = {0};
     if (camera != NULL)
@@ -32,7 +33,8 @@ int main(int argc, char* argv[])
     const bool streaming_smoke = argc == 5 && strcmp(argv[4], "--stream") == 0;
     if (argc != 3 && argc != 4 && !streaming_smoke)
     {
-        fprintf(stderr, "usage: %s BACKEND_MODULE DEVICE_NODE [CONFIG_INDEX [--stream]]\n", argv[0]);
+        fprintf(stderr, "usage: %s BACKEND_MODULE DEVICE_NODE [CONFIG_INDEX [--stream]]\n",
+                argv[0]);
         return 2;
     }
     uint32_t selected_index = 0U;
@@ -41,7 +43,8 @@ int main(int argc, char* argv[])
         char* end = NULL;
         errno = 0;
         const unsigned long parsed = strtoul(argv[3], &end, 10);
-        if (errno != 0 || argv[3][0] == '-' || end == argv[3] || *end != '\0' || parsed > UINT32_MAX)
+        if (errno != 0 || argv[3][0] == '-' || end == argv[3] || *end != '\0' ||
+                parsed > UINT32_MAX)
         {
             fprintf(stderr, "invalid configuration index: %s\n", argv[3]);
             return 2;
@@ -103,9 +106,9 @@ int main(int argc, char* argv[])
             print_error(camera, "get configuration", status);
             goto close_camera;
         }
-        printf("%u: %s %ux%u fourcc=0x%08x fps=%u/%u\n", index, configuration.source_identifier, configuration.width,
-                configuration.height, configuration.pixel_format, configuration.frame_rate_numerator,
-                configuration.frame_rate_denominator);
+        printf("%u: %s %ux%u fourcc=0x%08x fps=%u/%u\n", index, configuration.source_identifier,
+                configuration.width, configuration.height, configuration.pixel_format,
+                configuration.frame_rate_numerator, configuration.frame_rate_denominator);
         if (argc >= 4 && index == selected_index)
         {
             selected = configuration;
@@ -129,8 +132,9 @@ int main(int argc, char* argv[])
             print_error(camera, "configure device", status);
             goto close_camera;
         }
-        printf("active: %s %ux%u fourcc=0x%08x fps=%u/%u\n", active.source_identifier, active.width, active.height,
-                active.pixel_format, active.frame_rate_numerator, active.frame_rate_denominator);
+        printf("active: %s %ux%u fourcc=0x%08x fps=%u/%u\n", active.source_identifier, active.width,
+                active.height, active.pixel_format, active.frame_rate_numerator,
+                active.frame_rate_denominator);
         if (streaming_smoke)
         {
             status = camstream_camera_start(camera);
@@ -140,8 +144,10 @@ int main(int argc, char* argv[])
                 goto close_camera;
             }
             started = true;
-            /* A recoverable DQBUF frame error is requeued by the backend and reported as TIMEOUT. */
-            while (frames_received < STREAMING_FRAME_TARGET && streaming_attempts < STREAMING_MAX_ATTEMPTS)
+            /* A recoverable DQBUF frame error is requeued by the backend and reported as TIMEOUT.
+             */
+            while (frames_received < STREAMING_FRAME_TARGET &&
+                    streaming_attempts < STREAMING_MAX_ATTEMPTS)
             {
                 ++streaming_attempts;
                 status = camstream_camera_wait_frame(camera, STREAMING_WAIT_TIMEOUT_MS);
@@ -171,9 +177,11 @@ int main(int argc, char* argv[])
                     goto close_camera;
                 }
                 outstanding_token = frame.frame_token;
-                if (frame.plane_count != 1U || frame.planes[0].data == NULL || frame.planes[0].bytes_used == 0U ||
-                        frame.planes[0].bytes_used > frame.planes[0].allocation_size || frame.width != active.width ||
-                        frame.height != active.height || frame.pixel_format != active.pixel_format ||
+                if (frame.plane_count != 1U || frame.planes[0].data == NULL ||
+                        frame.planes[0].bytes_used == 0U ||
+                        frame.planes[0].bytes_used > frame.planes[0].allocation_size ||
+                        frame.width != active.width || frame.height != active.height ||
+                        frame.pixel_format != active.pixel_format ||
                         UINT64_MAX - streaming_bytes < frame.planes[0].bytes_used)
                 {
                     fprintf(stderr, "invalid streaming frame metadata\n");
@@ -195,7 +203,8 @@ int main(int argc, char* argv[])
             }
             if (frames_received != STREAMING_FRAME_TARGET)
             {
-                fprintf(stderr, "streaming: FAIL frames=%u attempts=%u timeouts=%u (retry limit reached)\n",
+                fprintf(stderr,
+                        "streaming: FAIL frames=%u attempts=%u timeouts=%u (retry limit reached)\n",
                         frames_received, streaming_attempts, recoverable_timeouts);
                 goto close_camera;
             }
@@ -252,9 +261,9 @@ done:
     }
     if (streaming_smoke && result == 0)
     {
-        printf("streaming: frames=%u bytes=%llu first_sequence=%llu attempts=%u timeouts=%u\n", frames_received,
-                (unsigned long long)streaming_bytes, (unsigned long long)first_sequence, streaming_attempts,
-                recoverable_timeouts);
+        printf("streaming: frames=%u bytes=%llu first_sequence=%llu attempts=%u timeouts=%u\n",
+                frames_received, (unsigned long long)streaming_bytes,
+                (unsigned long long)first_sequence, streaming_attempts, recoverable_timeouts);
         puts("streaming: PASS");
     }
     return result;

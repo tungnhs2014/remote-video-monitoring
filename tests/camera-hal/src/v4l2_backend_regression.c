@@ -12,14 +12,15 @@
 #include <sys/mman.h>
 #include <time.h>
 
-#define CHECK(condition)                                                                                               \
-    do                                                                                                                 \
-    {                                                                                                                  \
-        if (!(condition))                                                                                              \
-        {                                                                                                              \
-            fprintf(stderr, "V4L2 Phase-1 regression failed at line %d: %s\n", __LINE__, #condition);                  \
-            return 1;                                                                                                  \
-        }                                                                                                              \
+#define CHECK(condition)                                                                           \
+    do                                                                                             \
+    {                                                                                              \
+        if (!(condition))                                                                          \
+        {                                                                                          \
+            fprintf(stderr, "V4L2 backend regression failed at line %d: %s\n", __LINE__,           \
+                    #condition);                                                                   \
+            return 1;                                                                              \
+        }                                                                                          \
     } while (0)
 
 #define FAKE_FD_SLOTS 16
@@ -166,8 +167,8 @@ static int fail_with(int error_number)
 int camstream_test_v4l2_open(const char* path, int flags)
 {
     ++fake.open_calls;
-    if (strcmp(path, "/dev/video-test") != 0 || (flags & O_ACCMODE) != O_RDWR || (flags & O_NONBLOCK) == 0 ||
-            (flags & O_CLOEXEC) == 0)
+    if (strcmp(path, "/dev/video-test") != 0 || (flags & O_ACCMODE) != O_RDWR ||
+            (flags & O_NONBLOCK) == 0 || (flags & O_CLOEXEC) == 0)
     {
         fake.invalid_call = 1;
         return fail_with(EINVAL);
@@ -270,7 +271,8 @@ int camstream_test_v4l2_ioctl(int fd, unsigned long request, void* argument)
             return fail_with(EIO);
         }
         struct v4l2_frmivalenum* interval = argument;
-        if (interval->pixel_format != V4L2_PIX_FMT_YUYV || interval->width != 640U || interval->height != 480U)
+        if (interval->pixel_format != V4L2_PIX_FMT_YUYV || interval->width != 640U ||
+                interval->height != 480U)
         {
             fake.invalid_call = 1;
             return fail_with(EINVAL);
@@ -319,7 +321,8 @@ int camstream_test_v4l2_ioctl(int fd, unsigned long request, void* argument)
         }
         fake.current_format = *format;
         fake.current_format.fmt.pix.field = V4L2_FIELD_NONE;
-        if (fake.s_fmt_calls == 1 && (fake.configure == CONFIG_ADJUSTED || fake.configure == CONFIG_G_PARM_EIO_POST))
+        if (fake.s_fmt_calls == 1 &&
+                (fake.configure == CONFIG_ADJUSTED || fake.configure == CONFIG_G_PARM_EIO_POST))
         {
             fake.current_format.fmt.pix.width = 320U;
             fake.current_format.fmt.pix.height = 240U;
@@ -518,7 +521,8 @@ int camstream_test_v4l2_ioctl(int fd, unsigned long request, void* argument)
         ++fake.qbuf_calls;
         if (buffer->type != V4L2_BUF_TYPE_VIDEO_CAPTURE || buffer->memory != V4L2_MEMORY_MMAP ||
                 buffer->index >= fake.allocated_by_fd[slot] || !fake.mapped[slot][buffer->index] ||
-                fake.mapped_by_fd[slot] != fake.allocated_by_fd[slot] || fake.queued[slot][buffer->index])
+                fake.mapped_by_fd[slot] != fake.allocated_by_fd[slot] ||
+                fake.queued[slot][buffer->index])
         {
             fake.invalid_call = 1;
             return fail_with(EINVAL);
@@ -615,9 +619,11 @@ int camstream_test_v4l2_ioctl(int fd, unsigned long request, void* argument)
         buffer->bytesused = 614400U;
         buffer->field = V4L2_FIELD_NONE;
         buffer->sequence = ++fake.sequence;
-        buffer->flags = fake.stream_case == STREAM_DQBUF_UNKNOWN_CLOCK ? V4L2_BUF_FLAG_TIMESTAMP_UNKNOWN
-                                                                       : V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;
-        if (fake.stream_case == STREAM_DQBUF_FLAG_ERROR || fake.stream_case == STREAM_DQBUF_FLAG_ERROR_QBUF_FAIL)
+        buffer->flags = fake.stream_case == STREAM_DQBUF_UNKNOWN_CLOCK
+                                ? V4L2_BUF_FLAG_TIMESTAMP_UNKNOWN
+                                : V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;
+        if (fake.stream_case == STREAM_DQBUF_FLAG_ERROR ||
+                fake.stream_case == STREAM_DQBUF_FLAG_ERROR_QBUF_FAIL)
         {
             buffer->flags |= V4L2_BUF_FLAG_ERROR;
             buffer->bytesused = 0U;
@@ -713,8 +719,9 @@ int camstream_test_v4l2_poll(struct pollfd* descriptor, int timeout_ms)
 void* camstream_test_v4l2_mmap(size_t length, int protection, int flags, int fd, off_t offset)
 {
     ++fake.mmap_calls;
-    if (protection != (PROT_READ | PROT_WRITE) || flags != MAP_SHARED || fd < 101 || fd >= 100 + FAKE_FD_SLOTS ||
-            length != 614400U || offset < 0 || (uint64_t)offset % 4096U != 0U)
+    if (protection != (PROT_READ | PROT_WRITE) || flags != MAP_SHARED || fd < 101 ||
+            fd >= 100 + FAKE_FD_SLOTS || length != 614400U || offset < 0 ||
+            (uint64_t)offset % 4096U != 0U)
     {
         fake.invalid_call = 1;
         errno = EINVAL;
@@ -797,7 +804,8 @@ static int test_success(void)
                 .abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1,
                 .struct_size = sizeof(configuration),
         };
-        CHECK(camstream_camera_get_stream_configuration(camera, index, &configuration) == CAMSTREAM_CAMERA_STATUS_OK);
+        CHECK(camstream_camera_get_stream_configuration(camera, index, &configuration) ==
+                CAMSTREAM_CAMERA_STATUS_OK);
         CHECK(strcmp(configuration.source_identifier, "/dev/video-test") == 0);
         CHECK(configuration.width == 640U && configuration.height == 480U);
         CHECK(configuration.pixel_format == CAMSTREAM_CAMERA_PIXEL_FORMAT_YUYV);
@@ -808,28 +816,31 @@ static int test_success(void)
                 .struct_size = sizeof(active),
         };
         configuration.pixel_format = CAMSTREAM_CAMERA_FOURCC('M', 'J', 'P', 'G');
-        CHECK(camstream_camera_configure(camera, &configuration, &active) == CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED);
+        CHECK(camstream_camera_configure(camera, &configuration, &active) ==
+                CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED);
     }
     camstream_camera_stream_config_v1 missing = {
             .abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1,
             .struct_size = sizeof(missing),
     };
-    CHECK(camstream_camera_get_stream_configuration(camera, 2U, &missing) == CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
+    CHECK(camstream_camera_get_stream_configuration(camera, 2U, &missing) ==
+            CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
     CHECK(camstream_camera_close(camera) == CAMSTREAM_CAMERA_STATUS_OK);
     camstream_camera_destroy(camera);
     CHECK(fake.close_calls == 1 && fake.invalid_call == 0);
     return 0;
 }
 
-static int test_open_failure(
-        fake_scenario scenario, camstream_camera_status_t expected, int expected_closes, const char* diagnostic)
+static int test_open_failure(fake_scenario scenario, camstream_camera_status_t expected,
+        int expected_closes, const char* diagnostic)
 {
     reset_fake(scenario);
     camstream_camera* camera = NULL;
     CHECK(camstream_camera_create(&camera) == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(camstream_camera_open(camera, "/dev/video-test") == expected);
     char error[256] = {0};
-    CHECK(camstream_camera_get_last_error(camera, error, sizeof(error)) == CAMSTREAM_CAMERA_STATUS_OK);
+    CHECK(camstream_camera_get_last_error(camera, error, sizeof(error)) ==
+            CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(strstr(error, diagnostic) != NULL);
     camstream_camera_destroy(camera);
     CHECK(fake.close_calls == expected_closes && fake.invalid_call == 0);
@@ -841,7 +852,8 @@ static int test_eintr_and_close_failure(void)
     reset_fake(FAKE_QUERYCAP_EINTR);
     camstream_camera* camera = NULL;
     CHECK(camstream_camera_create(&camera) == CAMSTREAM_CAMERA_STATUS_OK);
-    CHECK(camstream_camera_open(camera, "/dev/video-test") == CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR);
+    CHECK(camstream_camera_open(camera, "/dev/video-test") ==
+            CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR);
     CHECK(fake.querycap_calls == 1 && fake.close_calls == 1);
     CHECK(camstream_camera_open(camera, "/dev/video-test") == CAMSTREAM_CAMERA_STATUS_OK);
     fake.close_fails = 1;
@@ -889,7 +901,8 @@ static int test_invalid_source(void)
     overlong[sizeof(overlong) - 1U] = '\0';
     CHECK(camstream_camera_open(camera, overlong) == CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
     camstream_camera_destroy(camera);
-    CHECK(fake.open_calls == 0 && fake.close_calls == 0 && fake.ioctl_calls == 0 && fake.invalid_call == 0);
+    CHECK(fake.open_calls == 0 && fake.close_calls == 0 && fake.ioctl_calls == 0 &&
+            fake.invalid_call == 0);
     return 0;
 }
 
@@ -907,7 +920,8 @@ static int open_mode(camstream_camera** camera, camstream_camera_stream_config_v
     CHECK(camstream_camera_create(camera) == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(camstream_camera_open(*camera, "/dev/video-test") == CAMSTREAM_CAMERA_STATUS_OK);
     *requested = empty_configuration();
-    CHECK(camstream_camera_get_stream_configuration(*camera, 0U, requested) == CAMSTREAM_CAMERA_STATUS_OK);
+    CHECK(camstream_camera_get_stream_configuration(*camera, 0U, requested) ==
+            CAMSTREAM_CAMERA_STATUS_OK);
     return 0;
 }
 
@@ -919,22 +933,26 @@ static int test_configuration_success(void)
     CHECK(open_mode(&camera, &requested) == 0);
     camstream_camera_stream_config_v1 active = empty_configuration();
     CHECK(camstream_camera_start(camera) == CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
-    CHECK(fake.g_fmt_calls == 0 && fake.s_fmt_calls == 0 && fake.g_parm_calls == 0 && fake.s_parm_calls == 0);
+    CHECK(fake.g_fmt_calls == 0 && fake.s_fmt_calls == 0 && fake.g_parm_calls == 0 &&
+            fake.s_parm_calls == 0);
     CHECK(camstream_camera_configure(camera, &requested, &active) == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(active.width == 640U && active.height == 480U);
     CHECK(active.pixel_format == CAMSTREAM_CAMERA_PIXEL_FORMAT_YUYV);
     CHECK(active.frame_rate_numerator == 30U && active.frame_rate_denominator == 1U);
     CHECK(strcmp(active.source_identifier, "/dev/video-test") == 0);
-    CHECK(fake.g_fmt_calls == 1 && fake.s_fmt_calls == 1 && fake.g_parm_calls == 2 && fake.s_parm_calls == 1);
+    CHECK(fake.g_fmt_calls == 1 && fake.s_fmt_calls == 1 && fake.g_parm_calls == 2 &&
+            fake.s_parm_calls == 1);
     CHECK(fake.requested_interval.numerator == 1U && fake.requested_interval.denominator == 30U);
     CHECK(fake.reqbuf_alloc_calls == 1 && fake.last_requested_buffer_count == 4U);
     CHECK(fake.last_returned_buffer_count == 4U && fake.allocated_by_fd[1] == 4U);
     CHECK(fake.querybuf_calls == 4 && fake.mmap_calls == 4 && fake.qbuf_calls == 4);
     CHECK(fake.mapped_by_fd[1] == 4U && fake.queued_by_fd[1] == 4U);
     const int configured_ioctls = fake.ioctl_calls;
-    CHECK(camstream_camera_configure(camera, &requested, &active) == CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
+    CHECK(camstream_camera_configure(camera, &requested, &active) ==
+            CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
     CHECK(fake.ioctl_calls == configured_ioctls);
-    CHECK(camstream_camera_get_stream_configuration(camera, 0U, &requested) == CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
+    CHECK(camstream_camera_get_stream_configuration(camera, 0U, &requested) ==
+            CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
     CHECK(camstream_camera_start(camera) == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(camstream_camera_stop(camera) == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(camstream_camera_wait_frame(camera, 0U) == CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
@@ -955,9 +973,11 @@ static int test_buffer_count(configure_scenario scenario, uint32_t granted_count
     CHECK(open_mode(&camera, &requested) == 0);
     camstream_camera_stream_config_v1 active = empty_configuration();
     CHECK(camstream_camera_configure(camera, &requested, &active) == CAMSTREAM_CAMERA_STATUS_OK);
-    CHECK(active.width == requested.width && active.frame_rate_numerator == requested.frame_rate_numerator);
+    CHECK(active.width == requested.width &&
+            active.frame_rate_numerator == requested.frame_rate_numerator);
     CHECK(fake.reqbuf_alloc_calls == 1 && fake.last_requested_buffer_count == 4U);
-    CHECK(fake.last_returned_buffer_count == granted_count && fake.allocated_by_fd[1] == granted_count);
+    CHECK(fake.last_returned_buffer_count == granted_count &&
+            fake.allocated_by_fd[1] == granted_count);
     CHECK(fake.querybuf_calls == (int)granted_count && fake.mmap_calls == (int)granted_count);
     CHECK(fake.qbuf_calls == (int)granted_count && fake.mapped_by_fd[1] == granted_count);
     CHECK(camstream_camera_start(camera) == CAMSTREAM_CAMERA_STATUS_OK);
@@ -978,11 +998,14 @@ static int test_zero_address_mapping(void)
     camstream_camera_stream_config_v1 requested;
     CHECK(open_mode(&camera, &requested) == 0);
     camstream_camera_stream_config_v1 active = empty_configuration();
-    CHECK(camstream_camera_configure(camera, &requested, &active) == CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR);
+    CHECK(camstream_camera_configure(camera, &requested, &active) ==
+            CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR);
     CHECK(active.width == 0U && active.height == 0U);
     CHECK(fake.mmap_calls == 1 && fake.munmap_calls == 1 && fake.qbuf_calls == 0);
-    CHECK(fake.mapped_by_fd[1] == 0U && fake.allocated_by_fd[1] == 0U && fake.reqbuf_release_calls == 1);
-    CHECK(camstream_camera_configure(camera, &requested, &active) == CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
+    CHECK(fake.mapped_by_fd[1] == 0U && fake.allocated_by_fd[1] == 0U &&
+            fake.reqbuf_release_calls == 1);
+    CHECK(camstream_camera_configure(camera, &requested, &active) ==
+            CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
     CHECK(camstream_camera_close(camera) == CAMSTREAM_CAMERA_STATUS_OK);
     fake.configure = CONFIG_NORMAL;
     CHECK(camstream_camera_open(camera, "/dev/video-test") == CAMSTREAM_CAMERA_STATUS_OK);
@@ -1005,7 +1028,8 @@ static int test_driver_adjustment(void)
     CHECK(requested.width == 640U && requested.height == 480U);
     CHECK(active.width == 320U && active.height == 240U);
     CHECK(active.frame_rate_numerator == 15000U && active.frame_rate_denominator == 1001U);
-    CHECK(fake.current_format.fmt.pix.bytesperline == 640U && fake.current_format.fmt.pix.sizeimage == 153600U);
+    CHECK(fake.current_format.fmt.pix.bytesperline == 640U &&
+            fake.current_format.fmt.pix.sizeimage == 153600U);
     CHECK(camstream_camera_close(camera) == CAMSTREAM_CAMERA_STATUS_OK);
     camstream_camera_destroy(camera);
     CHECK(fake.invalid_call == 0);
@@ -1022,41 +1046,54 @@ static int test_request_validation(void)
     camstream_camera_stream_config_v1 request = valid;
 
     request.pixel_format = CAMSTREAM_CAMERA_FOURCC('M', 'J', 'P', 'G');
-    CHECK(camstream_camera_configure(camera, &request, &active) == CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED);
+    CHECK(camstream_camera_configure(camera, &request, &active) ==
+            CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED);
     request = valid;
     request.width = 0U;
-    CHECK(camstream_camera_configure(camera, &request, &active) == CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
+    CHECK(camstream_camera_configure(camera, &request, &active) ==
+            CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
     request = valid;
     request.height = 0U;
-    CHECK(camstream_camera_configure(camera, &request, &active) == CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
+    CHECK(camstream_camera_configure(camera, &request, &active) ==
+            CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
     request = valid;
     request.width = UINT32_MAX;
-    CHECK(camstream_camera_configure(camera, &request, &active) == CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
+    CHECK(camstream_camera_configure(camera, &request, &active) ==
+            CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
     request = valid;
     request.width = 800U;
-    CHECK(camstream_camera_configure(camera, &request, &active) == CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED);
+    CHECK(camstream_camera_configure(camera, &request, &active) ==
+            CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED);
     request = valid;
     request.frame_rate_numerator = 0U;
-    CHECK(camstream_camera_configure(camera, &request, &active) == CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
+    CHECK(camstream_camera_configure(camera, &request, &active) ==
+            CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
     request = valid;
     request.frame_rate_denominator = 0U;
-    CHECK(camstream_camera_configure(camera, &request, &active) == CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
+    CHECK(camstream_camera_configure(camera, &request, &active) ==
+            CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
     request = valid;
     request.abi_version++;
-    CHECK(camstream_camera_configure(camera, &request, &active) == CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
+    CHECK(camstream_camera_configure(camera, &request, &active) ==
+            CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
     request = valid;
     request.struct_size--;
-    CHECK(camstream_camera_configure(camera, &request, &active) == CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
+    CHECK(camstream_camera_configure(camera, &request, &active) ==
+            CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
     request = valid;
     memcpy(request.source_identifier, "/dev/other", sizeof("/dev/other"));
-    CHECK(camstream_camera_configure(camera, &request, &active) == CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
+    CHECK(camstream_camera_configure(camera, &request, &active) ==
+            CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
     request = valid;
     active.abi_version++;
-    CHECK(camstream_camera_configure(camera, &request, &active) == CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
+    CHECK(camstream_camera_configure(camera, &request, &active) ==
+            CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
     active = empty_configuration();
     active.struct_size--;
-    CHECK(camstream_camera_configure(camera, &request, &active) == CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
-    CHECK(fake.g_fmt_calls == 0 && fake.s_fmt_calls == 0 && fake.g_parm_calls == 0 && fake.s_parm_calls == 0);
+    CHECK(camstream_camera_configure(camera, &request, &active) ==
+            CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
+    CHECK(fake.g_fmt_calls == 0 && fake.s_fmt_calls == 0 && fake.g_parm_calls == 0 &&
+            fake.s_parm_calls == 0);
     active = empty_configuration();
     CHECK(camstream_camera_configure(camera, &valid, &active) == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(active.width == valid.width && active.frame_rate_numerator == valid.frame_rate_numerator);
@@ -1068,7 +1105,8 @@ static int test_request_validation(void)
     request = valid;
     active = empty_configuration();
     CHECK(camstream_camera_create(&camera) == CAMSTREAM_CAMERA_STATUS_OK);
-    CHECK(camstream_camera_configure(camera, &request, &active) == CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
+    CHECK(camstream_camera_configure(camera, &request, &active) ==
+            CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
     camstream_camera_destroy(camera);
     CHECK(fake.open_calls == 0 && fake.ioctl_calls == 0);
     return 0;
@@ -1090,7 +1128,8 @@ static int test_oversized_structures(void)
     memset(active.extension, 0xA5, sizeof(active.extension));
     active.base = empty_configuration();
     active.base.struct_size = sizeof(active);
-    CHECK(camstream_camera_configure(camera, &requested.base, &active.base) == CAMSTREAM_CAMERA_STATUS_OK);
+    CHECK(camstream_camera_configure(camera, &requested.base, &active.base) ==
+            CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(active.base.width == 640U && active.base.frame_rate_numerator == 30U);
     for (size_t index = 0U; index < sizeof(active.extension); ++index)
     {
@@ -1101,8 +1140,8 @@ static int test_oversized_structures(void)
     return 0;
 }
 
-static int test_configuration_failure(
-        configure_scenario scenario, camstream_camera_status_t expected, int expected_s_fmt, const char* diagnostic)
+static int test_configuration_failure(configure_scenario scenario,
+        camstream_camera_status_t expected, int expected_s_fmt, const char* diagnostic)
 {
     reset_fake(FAKE_OK);
     fake.configure = scenario;
@@ -1119,30 +1158,36 @@ static int test_configuration_failure(
     CHECK(memcmp(&active, before, sizeof(active)) == 0);
     CHECK(fake.s_fmt_calls == (expected_s_fmt == 2 ? 1 : expected_s_fmt));
     char error[256] = {0};
-    CHECK(camstream_camera_get_last_error(camera, error, sizeof(error)) == CAMSTREAM_CAMERA_STATUS_OK);
+    CHECK(camstream_camera_get_last_error(camera, error, sizeof(error)) ==
+            CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(strstr(error, diagnostic) != NULL);
     if (scenario >= CONFIG_REQBUFS_FEWER)
     {
         CHECK(fake.reqbuf_alloc_calls == 1 && fake.last_requested_buffer_count == 4U);
-        const int cleanup_calls = scenario == CONFIG_REQBUFS_ENOMEM || scenario == CONFIG_REQBUFS_WRONG_TYPE ? 1 : 0;
+        const int cleanup_calls =
+                scenario == CONFIG_REQBUFS_ENOMEM || scenario == CONFIG_REQBUFS_WRONG_TYPE ? 1 : 0;
         CHECK(fake.reqbuf_release_calls == cleanup_calls);
         CHECK(fake.allocated_by_fd[1] == 0U);
     }
     camstream_camera_stream_config_v1 visible = empty_configuration();
-    CHECK(camstream_camera_get_stream_configuration(camera, 0U, &visible) == CAMSTREAM_CAMERA_STATUS_OK);
-    CHECK(visible.width == requested.width && visible.frame_rate_numerator == requested.frame_rate_numerator);
+    CHECK(camstream_camera_get_stream_configuration(camera, 0U, &visible) ==
+            CAMSTREAM_CAMERA_STATUS_OK);
+    CHECK(visible.width == requested.width &&
+            visible.frame_rate_numerator == requested.frame_rate_numerator);
     CHECK(camstream_camera_start(camera) == CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
     if (scenario >= CONFIG_S_FMT_EIO)
     {
-        const int expected_s_parm = (scenario == CONFIG_S_FMT_MJPEG || scenario == CONFIG_S_FMT_BAD_LAYOUT ||
-                                            scenario == CONFIG_S_FMT_BAD_SIZE || scenario == CONFIG_S_FMT_ZERO_WIDTH ||
-                                            scenario == CONFIG_S_FMT_INTERLACED ||
-                                            scenario == CONFIG_S_FMT_OVERFLOW_LAYOUT || scenario == CONFIG_S_FMT_EIO)
-                                            ? 0
-                                            : 1;
+        const int expected_s_parm =
+                (scenario == CONFIG_S_FMT_MJPEG || scenario == CONFIG_S_FMT_BAD_LAYOUT ||
+                        scenario == CONFIG_S_FMT_BAD_SIZE || scenario == CONFIG_S_FMT_ZERO_WIDTH ||
+                        scenario == CONFIG_S_FMT_INTERLACED ||
+                        scenario == CONFIG_S_FMT_OVERFLOW_LAYOUT || scenario == CONFIG_S_FMT_EIO)
+                        ? 0
+                        : 1;
         CHECK(fake.s_parm_calls == expected_s_parm);
         const int failed_ioctls = fake.ioctl_calls;
-        CHECK(camstream_camera_configure(camera, &requested, &active) == CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
+        CHECK(camstream_camera_configure(camera, &requested, &active) ==
+                CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
         CHECK(fake.ioctl_calls == failed_ioctls);
         CHECK(camstream_camera_close(camera) == CAMSTREAM_CAMERA_STATUS_OK);
         CHECK(camstream_camera_open(camera, "/dev/video-test") == CAMSTREAM_CAMERA_STATUS_OK);
@@ -1182,11 +1227,13 @@ static int test_repeated_cycles_and_instances(void)
     CHECK(camstream_camera_open(first, "/dev/video-test") == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(camstream_camera_open(second, "/dev/video-test") == CAMSTREAM_CAMERA_STATUS_OK);
     camstream_camera_stream_config_v1 requested = empty_configuration();
-    CHECK(camstream_camera_get_stream_configuration(first, 0U, &requested) == CAMSTREAM_CAMERA_STATUS_OK);
+    CHECK(camstream_camera_get_stream_configuration(first, 0U, &requested) ==
+            CAMSTREAM_CAMERA_STATUS_OK);
     camstream_camera_stream_config_v1 active = empty_configuration();
     CHECK(camstream_camera_configure(first, &requested, &active) == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(active.width == 640U && active.frame_rate_numerator == 30U);
-    CHECK(camstream_camera_get_stream_configuration(second, 0U, &requested) == CAMSTREAM_CAMERA_STATUS_OK);
+    CHECK(camstream_camera_get_stream_configuration(second, 0U, &requested) ==
+            CAMSTREAM_CAMERA_STATUS_OK);
     active = empty_configuration();
     CHECK(camstream_camera_configure(second, &requested, &active) == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(active.width == 640U && active.frame_rate_numerator == 30U);
@@ -1212,7 +1259,8 @@ static int test_buffer_release_failure(void)
     fake.release_fails = 1;
     CHECK(camstream_camera_close(camera) == CAMSTREAM_CAMERA_STATUS_OK);
     char error[256] = {0};
-    CHECK(camstream_camera_get_last_error(camera, error, sizeof(error)) == CAMSTREAM_CAMERA_STATUS_OK);
+    CHECK(camstream_camera_get_last_error(camera, error, sizeof(error)) ==
+            CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(strstr(error, "VIDIOC_REQBUFS(count=0) failed") != NULL);
     CHECK(fake.reqbuf_release_calls == 1 && fake.close_with_buffers == 1);
     fake.release_fails = 0;
@@ -1241,7 +1289,8 @@ static int test_unmap_failure_retains_ownership(void)
     fake.unmap_fails = 1;
     CHECK(camstream_camera_close(camera) == CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR);
     CHECK(fake.close_calls == 0 && fake.reqbuf_release_calls == 0 && fake.mapped_by_fd[1] == 4U);
-    CHECK(camstream_camera_open(camera, "/dev/video-test") == CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
+    CHECK(camstream_camera_open(camera, "/dev/video-test") ==
+            CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
     fake.unmap_fails = 0;
     CHECK(camstream_camera_close(camera) == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(fake.mapped_by_fd[1] == 0U && fake.close_calls == 1 && fake.close_with_mappings == 0);
@@ -1250,8 +1299,9 @@ static int test_unmap_failure_retains_ownership(void)
     return 0;
 }
 
-static int test_buffer_preparation_failure(configure_scenario scenario, camstream_camera_status_t expected,
-        const char* diagnostic, int expected_mappings, int expected_queues)
+static int test_buffer_preparation_failure(configure_scenario scenario,
+        camstream_camera_status_t expected, const char* diagnostic, int expected_mappings,
+        int expected_queues)
 {
     reset_fake(FAKE_OK);
     fake.configure = scenario;
@@ -1264,17 +1314,20 @@ static int test_buffer_preparation_failure(configure_scenario scenario, camstrea
     CHECK(active.width == 123U);
     CHECK(fake.mmap_calls == expected_mappings && fake.qbuf_calls == expected_queues);
     CHECK(fake.mapped_by_fd[1] == 0U && fake.allocated_by_fd[1] == 0U);
-    CHECK(fake.munmap_calls == (scenario == CONFIG_MMAP_FAIL ? 1
-                                       : scenario == CONFIG_QUERYBUF_EIO || scenario == CONFIG_QUERYBUF_BAD_INDEX ||
-                                                       scenario == CONFIG_QUERYBUF_BAD_LENGTH
-                                               ? 1
-                                               : 4));
+    CHECK(fake.munmap_calls ==
+            (scenario == CONFIG_MMAP_FAIL ? 1
+                    : scenario == CONFIG_QUERYBUF_EIO || scenario == CONFIG_QUERYBUF_BAD_INDEX ||
+                                    scenario == CONFIG_QUERYBUF_BAD_LENGTH
+                            ? 1
+                            : 4));
     CHECK(fake.close_with_mappings == 0 && fake.invalid_call == 0);
     char error[256] = {0};
-    CHECK(camstream_camera_get_last_error(camera, error, sizeof(error)) == CAMSTREAM_CAMERA_STATUS_OK);
+    CHECK(camstream_camera_get_last_error(camera, error, sizeof(error)) ==
+            CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(strstr(error, diagnostic) != NULL);
     CHECK(camstream_camera_start(camera) == CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
-    CHECK(camstream_camera_configure(camera, &requested, &active) == CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
+    CHECK(camstream_camera_configure(camera, &requested, &active) ==
+            CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
     CHECK(camstream_camera_close(camera) == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(camstream_camera_open(camera, "/dev/video-test") == CAMSTREAM_CAMERA_STATUS_OK);
     fake.configure = CONFIG_NORMAL;
@@ -1295,13 +1348,16 @@ static int test_request_cleanup_failure(void)
     fake.configure = CONFIG_REQBUFS_ENOMEM;
     fake.release_fails = 1;
     camstream_camera_stream_config_v1 active = empty_configuration();
-    CHECK(camstream_camera_configure(camera, &requested, &active) == CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR);
+    CHECK(camstream_camera_configure(camera, &requested, &active) ==
+            CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR);
     CHECK(active.width == 0U && fake.allocated_by_fd[1] == 2U);
     char error[256] = {0};
-    CHECK(camstream_camera_get_last_error(camera, error, sizeof(error)) == CAMSTREAM_CAMERA_STATUS_OK);
+    CHECK(camstream_camera_get_last_error(camera, error, sizeof(error)) ==
+            CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(strstr(error, "VIDIOC_REQBUFS failed") != NULL);
     CHECK(strstr(error, "cleanup VIDIOC_REQBUFS(count=0) failed") != NULL);
-    CHECK(camstream_camera_configure(camera, &requested, &active) == CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
+    CHECK(camstream_camera_configure(camera, &requested, &active) ==
+            CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
 
     fake.release_fails = 0;
     CHECK(camstream_camera_close(camera) == CAMSTREAM_CAMERA_STATUS_OK);
@@ -1326,7 +1382,8 @@ static int test_instance_fault_isolation(void)
             CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR);
     fake.configure = CONFIG_NORMAL;
     camstream_camera_stream_config_v1 healthy_active = empty_configuration();
-    CHECK(camstream_camera_configure(healthy, &healthy_request, &healthy_active) == CAMSTREAM_CAMERA_STATUS_OK);
+    CHECK(camstream_camera_configure(healthy, &healthy_request, &healthy_active) ==
+            CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(healthy_active.width == 640U && healthy_active.frame_rate_numerator == 30U);
     CHECK(fake.allocated_by_fd[1] == 0U && fake.allocated_by_fd[2] == 4U);
     CHECK(camstream_camera_configure(faulted, &faulted_request, &faulted_active) ==
@@ -1334,7 +1391,8 @@ static int test_instance_fault_isolation(void)
 
     CHECK(camstream_camera_close(faulted) == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(camstream_camera_open(faulted, "/dev/video-test") == CAMSTREAM_CAMERA_STATUS_OK);
-    CHECK(camstream_camera_configure(faulted, &faulted_request, &faulted_active) == CAMSTREAM_CAMERA_STATUS_OK);
+    CHECK(camstream_camera_configure(faulted, &faulted_request, &faulted_active) ==
+            CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(faulted_active.width == 640U && faulted_active.frame_rate_numerator == 30U);
     CHECK(camstream_camera_close(healthy) == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(camstream_camera_close(faulted) == CAMSTREAM_CAMERA_STATUS_OK);
@@ -1353,52 +1411,56 @@ static int test_configuration_suite(void)
     CHECK(test_driver_adjustment() == 0);
     CHECK(test_request_validation() == 0);
     CHECK(test_oversized_structures() == 0);
-    CHECK(test_configuration_failure(CONFIG_G_FMT_EIO, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, 0, "VIDIOC_G_FMT") == 0);
-    CHECK(test_configuration_failure(
-                  CONFIG_G_PARM_EIO_PRE, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, 0, "VIDIOC_G_PARM") == 0);
-    CHECK(test_configuration_failure(
-                  CONFIG_G_PARM_UNSUPPORTED, CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED, 0, "frame interval") == 0);
-    CHECK(test_configuration_failure(CONFIG_S_FMT_EIO, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, 1, "VIDIOC_S_FMT") == 0);
-    CHECK(test_configuration_failure(CONFIG_S_FMT_MJPEG, CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED, 2, "unsupported") == 0);
-    CHECK(test_configuration_failure(
-                  CONFIG_S_FMT_BAD_LAYOUT, CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, 2, "buffer layout") == 0);
-    CHECK(test_configuration_failure(
-                  CONFIG_S_FMT_BAD_SIZE, CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, 2, "buffer layout") == 0);
-    CHECK(test_configuration_failure(
-                  CONFIG_S_FMT_ZERO_WIDTH, CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, 2, "buffer layout") == 0);
-    CHECK(test_configuration_failure(
-                  CONFIG_S_FMT_INTERLACED, CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, 2, "buffer layout") == 0);
-    CHECK(test_configuration_failure(
-                  CONFIG_S_FMT_OVERFLOW_LAYOUT, CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, 2, "buffer layout") == 0);
-    CHECK(test_configuration_failure(CONFIG_S_PARM_EIO, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, 2, "VIDIOC_S_PARM") ==
-            0);
-    CHECK(test_configuration_failure(
-                  CONFIG_S_PARM_UNSUPPORTED, CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED, 2, "VIDIOC_S_PARM") == 0);
-    CHECK(test_configuration_failure(
-                  CONFIG_G_PARM_EIO_POST, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, 2, "VIDIOC_G_PARM") == 0);
-    CHECK(test_configuration_failure(
-                  CONFIG_G_PARM_ZERO_POST, CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, 2, "confirmed frame interval") == 0);
-    CHECK(test_configuration_failure(CONFIG_G_PARM_ZERO_DENOMINATOR_POST, CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, 2,
-                  "confirmed frame interval") == 0);
-    CHECK(test_configuration_failure(
-                  CONFIG_REQBUFS_ZERO, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, 2, "no MMAP buffers") == 0);
-    CHECK(test_configuration_failure(
-                  CONFIG_REQBUFS_EINVAL, CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED, 2, "VIDIOC_REQBUFS") == 0);
-    CHECK(test_configuration_failure(
-                  CONFIG_REQBUFS_ENOMEM, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, 2, "VIDIOC_REQBUFS") == 0);
-    CHECK(test_configuration_failure(
-                  CONFIG_REQBUFS_EBUSY, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, 2, "VIDIOC_REQBUFS") == 0);
-    CHECK(test_configuration_failure(
-                  CONFIG_REQBUFS_WRONG_TYPE, CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, 2, "invalid buffer queue") == 0);
+    CHECK(test_configuration_failure(CONFIG_G_FMT_EIO, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, 0,
+                  "VIDIOC_G_FMT") == 0);
+    CHECK(test_configuration_failure(CONFIG_G_PARM_EIO_PRE, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR,
+                  0, "VIDIOC_G_PARM") == 0);
+    CHECK(test_configuration_failure(CONFIG_G_PARM_UNSUPPORTED,
+                  CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED, 0, "frame interval") == 0);
+    CHECK(test_configuration_failure(CONFIG_S_FMT_EIO, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, 1,
+                  "VIDIOC_S_FMT") == 0);
+    CHECK(test_configuration_failure(CONFIG_S_FMT_MJPEG, CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED, 2,
+                  "unsupported") == 0);
+    CHECK(test_configuration_failure(CONFIG_S_FMT_BAD_LAYOUT,
+                  CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, 2, "buffer layout") == 0);
+    CHECK(test_configuration_failure(CONFIG_S_FMT_BAD_SIZE, CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR,
+                  2, "buffer layout") == 0);
+    CHECK(test_configuration_failure(CONFIG_S_FMT_ZERO_WIDTH,
+                  CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, 2, "buffer layout") == 0);
+    CHECK(test_configuration_failure(CONFIG_S_FMT_INTERLACED,
+                  CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, 2, "buffer layout") == 0);
+    CHECK(test_configuration_failure(CONFIG_S_FMT_OVERFLOW_LAYOUT,
+                  CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, 2, "buffer layout") == 0);
+    CHECK(test_configuration_failure(CONFIG_S_PARM_EIO, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, 2,
+                  "VIDIOC_S_PARM") == 0);
+    CHECK(test_configuration_failure(CONFIG_S_PARM_UNSUPPORTED,
+                  CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED, 2, "VIDIOC_S_PARM") == 0);
+    CHECK(test_configuration_failure(CONFIG_G_PARM_EIO_POST, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR,
+                  2, "VIDIOC_G_PARM") == 0);
+    CHECK(test_configuration_failure(CONFIG_G_PARM_ZERO_POST,
+                  CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, 2, "confirmed frame interval") == 0);
+    CHECK(test_configuration_failure(CONFIG_G_PARM_ZERO_DENOMINATOR_POST,
+                  CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, 2, "confirmed frame interval") == 0);
+    CHECK(test_configuration_failure(CONFIG_REQBUFS_ZERO, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, 2,
+                  "no MMAP buffers") == 0);
+    CHECK(test_configuration_failure(CONFIG_REQBUFS_EINVAL, CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED,
+                  2, "VIDIOC_REQBUFS") == 0);
+    CHECK(test_configuration_failure(CONFIG_REQBUFS_ENOMEM, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR,
+                  2, "VIDIOC_REQBUFS") == 0);
+    CHECK(test_configuration_failure(CONFIG_REQBUFS_EBUSY, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR,
+                  2, "VIDIOC_REQBUFS") == 0);
+    CHECK(test_configuration_failure(CONFIG_REQBUFS_WRONG_TYPE,
+                  CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, 2, "invalid buffer queue") == 0);
+    CHECK(test_buffer_preparation_failure(CONFIG_QUERYBUF_EIO,
+                  CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, "VIDIOC_QUERYBUF", 1, 0) == 0);
+    CHECK(test_buffer_preparation_failure(CONFIG_QUERYBUF_BAD_INDEX,
+                  CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, "QUERYBUF metadata", 1, 0) == 0);
+    CHECK(test_buffer_preparation_failure(CONFIG_QUERYBUF_BAD_LENGTH,
+                  CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, "QUERYBUF metadata", 1, 0) == 0);
     CHECK(test_buffer_preparation_failure(
-                  CONFIG_QUERYBUF_EIO, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, "VIDIOC_QUERYBUF", 1, 0) == 0);
-    CHECK(test_buffer_preparation_failure(
-                  CONFIG_QUERYBUF_BAD_INDEX, CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, "QUERYBUF metadata", 1, 0) == 0);
-    CHECK(test_buffer_preparation_failure(
-                  CONFIG_QUERYBUF_BAD_LENGTH, CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, "QUERYBUF metadata", 1, 0) == 0);
-    CHECK(test_buffer_preparation_failure(CONFIG_MMAP_FAIL, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, "mmap", 2, 0) == 0);
-    CHECK(test_buffer_preparation_failure(
-                  CONFIG_QBUF_FAIL, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, "VIDIOC_QBUF", 4, 2) == 0);
+                  CONFIG_MMAP_FAIL, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, "mmap", 2, 0) == 0);
+    CHECK(test_buffer_preparation_failure(CONFIG_QBUF_FAIL, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR,
+                  "VIDIOC_QBUF", 4, 2) == 0);
     CHECK(test_repeated_cycles_and_instances() == 0);
     CHECK(test_instance_fault_isolation() == 0);
     CHECK(test_buffer_release_failure() == 0);
@@ -1424,12 +1486,15 @@ static int test_stream_success(void)
     CHECK(open_streaming(&camera) == 0);
     CHECK(fake.streamon_calls == 1 && fake.qbuf_calls == 4);
     CHECK(camstream_camera_wait_frame(camera, 20U) == CAMSTREAM_CAMERA_STATUS_OK);
-    camstream_camera_frame_v1 frame = {.abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1, .struct_size = sizeof(frame)};
+    camstream_camera_frame_v1 frame = {
+            .abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1, .struct_size = sizeof(frame)};
     CHECK(camstream_camera_acquire_frame(camera, &frame) == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(frame.frame_token != 0U && frame.sequence_number == 1U);
     CHECK(frame.monotonic_timestamp_ns == UINT64_C(10123000000));
-    CHECK(frame.width == 640U && frame.height == 480U && frame.pixel_format == CAMSTREAM_CAMERA_PIXEL_FORMAT_YUYV);
-    CHECK(frame.plane_count == 1U && frame.planes[0].abi_version == CAMSTREAM_CAMERA_ABI_VERSION_V1);
+    CHECK(frame.width == 640U && frame.height == 480U &&
+            frame.pixel_format == CAMSTREAM_CAMERA_PIXEL_FORMAT_YUYV);
+    CHECK(frame.plane_count == 1U &&
+            frame.planes[0].abi_version == CAMSTREAM_CAMERA_ABI_VERSION_V1);
     CHECK(frame.planes[0].data != NULL && frame.planes[0].allocation_size == 614400U);
     CHECK(frame.planes[0].bytes_used == 614400U && frame.planes[0].stride == 1280U);
     CHECK(fake.queued_by_fd[1] == 3U);
@@ -1437,7 +1502,8 @@ static int test_stream_success(void)
     CHECK(camstream_camera_close(camera) == CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
     CHECK(camstream_camera_release_frame(camera, frame.frame_token) == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(fake.queued_by_fd[1] == 4U && fake.qbuf_calls == 5);
-    CHECK(camstream_camera_release_frame(camera, frame.frame_token) == CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
+    CHECK(camstream_camera_release_frame(camera, frame.frame_token) ==
+            CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
     CHECK(camstream_camera_stop(camera) == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(camstream_camera_close(camera) == CAMSTREAM_CAMERA_STATUS_OK);
     camstream_camera_destroy(camera);
@@ -1473,7 +1539,8 @@ static int test_stream_failures(void)
     fake.stream_case = STREAM_POLL_EINTR;
     CHECK(camstream_camera_wait_frame(camera, 20U) == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(fake.poll_calls == 2);
-    camstream_camera_frame_v1 frame = {.abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1, .struct_size = sizeof(frame)};
+    camstream_camera_frame_v1 frame = {
+            .abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1, .struct_size = sizeof(frame)};
     fake.stream_case = STREAM_DQBUF_EAGAIN;
     CHECK(camstream_camera_acquire_frame(camera, &frame) == CAMSTREAM_CAMERA_STATUS_TIMEOUT);
     fake.stream_case = STREAM_DQBUF_EIO;
@@ -1482,7 +1549,8 @@ static int test_stream_failures(void)
     CHECK(camstream_camera_acquire_frame(camera, &frame) == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(frame.monotonic_timestamp_ns != UINT64_C(10123000000));
     fake.stream_case = STREAM_RELEASE_QBUF_FAIL;
-    CHECK(camstream_camera_release_frame(camera, frame.frame_token) == CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR);
+    CHECK(camstream_camera_release_frame(camera, frame.frame_token) ==
+            CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR);
     CHECK(camstream_camera_stop(camera) == CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
     fake.stream_case = STREAM_NORMAL;
     CHECK(camstream_camera_release_frame(camera, frame.frame_token) == CAMSTREAM_CAMERA_STATUS_OK);
@@ -1502,8 +1570,9 @@ static int test_recoverable_frame_error(void)
     camstream_camera* camera = NULL;
     CHECK(open_streaming(&camera) == 0);
     fake.stream_case = STREAM_DQBUF_FLAG_ERROR;
-    camstream_camera_frame_v1 frame = {
-            .abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1, .struct_size = sizeof(frame), .frame_token = 77U};
+    camstream_camera_frame_v1 frame = {.abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1,
+            .struct_size = sizeof(frame),
+            .frame_token = 77U};
     CHECK(camstream_camera_acquire_frame(camera, &frame) == CAMSTREAM_CAMERA_STATUS_TIMEOUT);
     CHECK(frame.frame_token == 77U);
     CHECK(fake.dqbuf_calls == 1 && fake.qbuf_calls == 5 && fake.queued_by_fd[1] == 4U);
@@ -1519,8 +1588,9 @@ static int test_recoverable_frame_error(void)
     reset_fake(FAKE_OK);
     CHECK(open_streaming(&camera) == 0);
     fake.stream_case = STREAM_DQBUF_FLAG_ERROR_QBUF_FAIL;
-    frame = (camstream_camera_frame_v1){
-            .abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1, .struct_size = sizeof(frame), .frame_token = 77U};
+    frame = (camstream_camera_frame_v1){.abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1,
+            .struct_size = sizeof(frame),
+            .frame_token = 77U};
     CHECK(camstream_camera_acquire_frame(camera, &frame) == CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR);
     CHECK(frame.frame_token == 77U && fake.qbuf_calls == 5 && fake.queued_by_fd[1] == 3U);
     CHECK(camstream_camera_acquire_frame(camera, &frame) == CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
@@ -1537,8 +1607,9 @@ static int test_bad_frame_metadata(streaming_scenario scenario)
     camstream_camera* camera = NULL;
     CHECK(open_streaming(&camera) == 0);
     fake.stream_case = scenario;
-    camstream_camera_frame_v1 frame = {
-            .abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1, .struct_size = sizeof(frame), .frame_token = 77U};
+    camstream_camera_frame_v1 frame = {.abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1,
+            .struct_size = sizeof(frame),
+            .frame_token = 77U};
     CHECK(camstream_camera_acquire_frame(camera, &frame) == CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR);
     CHECK(frame.frame_token == 77U);
     CHECK(camstream_camera_acquire_frame(camera, &frame) == CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
@@ -1556,12 +1627,15 @@ static int test_stream_instance_isolation(void)
     camstream_camera* second = NULL;
     CHECK(open_streaming(&first) == 0);
     CHECK(open_streaming(&second) == 0);
-    camstream_camera_frame_v1 a = {.abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1, .struct_size = sizeof(a)};
-    camstream_camera_frame_v1 b = {.abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1, .struct_size = sizeof(b)};
+    camstream_camera_frame_v1 a = {
+            .abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1, .struct_size = sizeof(a)};
+    camstream_camera_frame_v1 b = {
+            .abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1, .struct_size = sizeof(b)};
     CHECK(camstream_camera_acquire_frame(first, &a) == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(camstream_camera_acquire_frame(second, &b) == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(a.frame_token != b.frame_token);
-    CHECK(camstream_camera_release_frame(second, a.frame_token) == CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
+    CHECK(camstream_camera_release_frame(second, a.frame_token) ==
+            CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
     CHECK(camstream_camera_release_frame(first, a.frame_token) == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(camstream_camera_release_frame(second, b.frame_token) == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(camstream_camera_stop(first) == CAMSTREAM_CAMERA_STATUS_OK);
@@ -1579,12 +1653,15 @@ static int test_duplicate_dequeue_retains_owner(void)
     reset_fake(FAKE_OK);
     camstream_camera* camera = NULL;
     CHECK(open_streaming(&camera) == 0);
-    camstream_camera_frame_v1 frame = {.abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1, .struct_size = sizeof(frame)};
+    camstream_camera_frame_v1 frame = {
+            .abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1, .struct_size = sizeof(frame)};
     CHECK(camstream_camera_acquire_frame(camera, &frame) == CAMSTREAM_CAMERA_STATUS_OK);
     fake.stream_case = STREAM_DQBUF_DUPLICATE;
-    camstream_camera_frame_v1 duplicate = {
-            .abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1, .struct_size = sizeof(duplicate), .frame_token = 77U};
-    CHECK(camstream_camera_acquire_frame(camera, &duplicate) == CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR);
+    camstream_camera_frame_v1 duplicate = {.abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1,
+            .struct_size = sizeof(duplicate),
+            .frame_token = 77U};
+    CHECK(camstream_camera_acquire_frame(camera, &duplicate) ==
+            CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR);
     CHECK(duplicate.frame_token == 77U);
     CHECK(camstream_camera_stop(camera) == CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
     fake.stream_case = STREAM_NORMAL;
@@ -1634,7 +1711,8 @@ int main(int argc, char* argv[])
     }
     reset_fake(FAKE_OK);
     CHECK(camstream_camera_hal_load_backend(argv[1]) == CAMSTREAM_CAMERA_STATUS_OK);
-    CHECK(fake.open_calls == 0 && fake.close_calls == 0 && fake.ioctl_calls == 0 && fake.invalid_call == 0);
+    CHECK(fake.open_calls == 0 && fake.close_calls == 0 && fake.ioctl_calls == 0 &&
+            fake.invalid_call == 0);
 
     if (streaming_test)
     {
@@ -1647,16 +1725,22 @@ int main(int argc, char* argv[])
     else
     {
         CHECK(test_success() == 0);
-        CHECK(test_open_failure(FAKE_OPEN_ENODEV, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, 0, "open failed") == 0);
-        CHECK(test_open_failure(FAKE_QUERYCAP_EIO, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, 1, "VIDIOC_QUERYCAP") == 0);
-        CHECK(test_open_failure(FAKE_NO_CAPTURE, CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED, 1, "single-planar") == 0);
-        CHECK(test_open_failure(FAKE_NO_STREAMING, CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED, 1, "streaming I/O") == 0);
-        CHECK(test_open_failure(FAKE_DEVICE_CAPS_OVERRIDE, CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED, 1, "single-planar") ==
-                0);
-        CHECK(test_open_failure(FAKE_ENUM_FMT_EIO, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, 1, "VIDIOC_ENUM_FMT") == 0);
-        CHECK(test_open_failure(FAKE_NO_MODES, CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED, 1, "no discrete YUYV") == 0);
-        CHECK(test_open_failure(
-                      FAKE_ENUM_SIZE_EIO, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, 1, "VIDIOC_ENUM_FRAMESIZES") == 0);
+        CHECK(test_open_failure(FAKE_OPEN_ENODEV, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, 0,
+                      "open failed") == 0);
+        CHECK(test_open_failure(FAKE_QUERYCAP_EIO, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, 1,
+                      "VIDIOC_QUERYCAP") == 0);
+        CHECK(test_open_failure(FAKE_NO_CAPTURE, CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED, 1,
+                      "single-planar") == 0);
+        CHECK(test_open_failure(FAKE_NO_STREAMING, CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED, 1,
+                      "streaming I/O") == 0);
+        CHECK(test_open_failure(FAKE_DEVICE_CAPS_OVERRIDE, CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED, 1,
+                      "single-planar") == 0);
+        CHECK(test_open_failure(FAKE_ENUM_FMT_EIO, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, 1,
+                      "VIDIOC_ENUM_FMT") == 0);
+        CHECK(test_open_failure(FAKE_NO_MODES, CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED, 1,
+                      "no discrete YUYV") == 0);
+        CHECK(test_open_failure(FAKE_ENUM_SIZE_EIO, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, 1,
+                      "VIDIOC_ENUM_FRAMESIZES") == 0);
         CHECK(test_open_failure(FAKE_ENUM_INTERVAL_EIO, CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR, 1,
                       "VIDIOC_ENUM_FRAMEINTERVALS") == 0);
         CHECK(test_eintr_and_close_failure() == 0);
@@ -1665,8 +1749,17 @@ int main(int argc, char* argv[])
     }
 
     CHECK(camstream_camera_hal_unload_backend() == CAMSTREAM_CAMERA_STATUS_OK);
-    puts(streaming_test          ? "V4L2 M3-E streaming regression: PASS"
-            : configuration_test ? "V4L2 P2-A configuration regression: PASS"
-                                 : "V4L2 Phase-1 C regression: PASS");
+    if (streaming_test)
+    {
+        puts("V4L2 streaming regression: PASS");
+    }
+    else if (configuration_test)
+    {
+        puts("V4L2 configuration regression: PASS");
+    }
+    else
+    {
+        puts("V4L2 enumeration regression: PASS");
+    }
     return 0;
 }

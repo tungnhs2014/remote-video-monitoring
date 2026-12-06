@@ -40,7 +40,8 @@ static bool parse_positive(const char* text, uint32_t maximum, uint32_t* value)
     return true;
 }
 
-static void report_hal_error(camstream_camera* camera, const char* operation, camstream_camera_status_t status)
+static void report_hal_error(
+        camstream_camera* camera, const char* operation, camstream_camera_status_t status)
 {
     char detail[256] = {0};
     if (camera != NULL)
@@ -69,12 +70,14 @@ static void on_frame(GstElement* sink, GstBuffer* buffer, GstPad* pad, gpointer 
         gint height = 0;
         gint rate_numerator = 0;
         gint rate_denominator = 0;
-        if (fields == NULL || strcmp(gst_structure_get_name(fields), "video/x-raw") != 0 || format == NULL ||
-                strcmp(format, "YUY2") != 0 || !gst_structure_get_int(fields, "width", &width) ||
+        if (fields == NULL || strcmp(gst_structure_get_name(fields), "video/x-raw") != 0 ||
+                format == NULL || strcmp(format, "YUY2") != 0 ||
+                !gst_structure_get_int(fields, "width", &width) ||
                 !gst_structure_get_int(fields, "height", &height) ||
-                !gst_structure_get_fraction(fields, "framerate", &rate_numerator, &rate_denominator) ||
-                width != (gint)observed->width || height != (gint)observed->height || rate_numerator <= 0 ||
-                rate_denominator <= 0 ||
+                !gst_structure_get_fraction(
+                        fields, "framerate", &rate_numerator, &rate_denominator) ||
+                width != (gint)observed->width || height != (gint)observed->height ||
+                rate_numerator <= 0 || rate_denominator <= 0 ||
                 (uint64_t)rate_numerator * observed->rate_denominator !=
                         (uint64_t)observed->rate_numerator * rate_denominator)
         {
@@ -83,7 +86,8 @@ static void on_frame(GstElement* sink, GstBuffer* buffer, GstPad* pad, gpointer 
         if (caps != NULL)
         {
             gchar* description = gst_caps_to_string(caps);
-            printf("CAPS cycle=%" PRIu32 " %s\n", observed->cycle, description == NULL ? "unavailable" : description);
+            printf("CAPS cycle=%" PRIu32 " %s\n", observed->cycle,
+                    description == NULL ? "unavailable" : description);
             g_free(description);
             gst_caps_unref(caps);
         }
@@ -138,7 +142,8 @@ static bool wait_for_frames(GstBus* bus, smoke_observation* observed, uint32_t r
         {
             return valid && enough;
         }
-        GstMessage* message = gst_bus_timed_pop_filtered(bus, 100 * GST_MSECOND, GST_MESSAGE_ERROR | GST_MESSAGE_EOS);
+        GstMessage* message = gst_bus_timed_pop_filtered(
+                bus, 100 * GST_MSECOND, GST_MESSAGE_ERROR | GST_MESSAGE_EOS);
         if (message != NULL)
         {
             if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR)
@@ -146,8 +151,8 @@ static bool wait_for_frames(GstBus* bus, smoke_observation* observed, uint32_t r
                 GError* error = NULL;
                 gchar* debug = NULL;
                 gst_message_parse_error(message, &error, &debug);
-                fprintf(stderr, "GStreamer error: %s; debug=%s\n", error == NULL ? "unknown" : error->message,
-                        debug == NULL ? "" : debug);
+                fprintf(stderr, "GStreamer error: %s; debug=%s\n",
+                        error == NULL ? "unknown" : error->message, debug == NULL ? "" : debug);
                 g_clear_error(&error);
                 g_free(debug);
             }
@@ -199,17 +204,18 @@ static bool run_cycle(const char* identifier, const camstream_camera_stream_conf
         report_hal_error(camera, "configure", status);
         goto cleanup;
     }
-    printf("ACTIVE cycle=%" PRIu32 " source=%s width=%" PRIu32 " height=%" PRIu32 " format=YUYV fps=%" PRIu32
-           "/%" PRIu32 "\n",
-            cycle, active.source_identifier, active.width, active.height, active.frame_rate_numerator,
-            active.frame_rate_denominator);
+    printf("ACTIVE cycle=%" PRIu32 " source=%s width=%" PRIu32 " height=%" PRIu32
+           " format=YUYV fps=%" PRIu32 "/%" PRIu32 "\n",
+            cycle, active.source_identifier, active.width, active.height,
+            active.frame_rate_numerator, active.frame_rate_denominator);
     if (active.width != requested->width || active.height != requested->height ||
-            active.pixel_format != CAMSTREAM_CAMERA_PIXEL_FORMAT_YUYV || active.frame_rate_numerator == 0U ||
-            active.frame_rate_denominator == 0U ||
+            active.pixel_format != CAMSTREAM_CAMERA_PIXEL_FORMAT_YUYV ||
+            active.frame_rate_numerator == 0U || active.frame_rate_denominator == 0U ||
             (uint64_t)active.frame_rate_numerator * requested->frame_rate_denominator !=
                     (uint64_t)requested->frame_rate_numerator * active.frame_rate_denominator)
     {
-        fprintf(stderr, "Driver-confirmed active configuration differs from requested smoke mode\n");
+        fprintf(stderr,
+                "Driver-confirmed active configuration differs from requested smoke mode\n");
         goto cleanup;
     }
     status = camstream_camera_start(camera);
@@ -220,7 +226,7 @@ static bool run_cycle(const char* identifier, const camstream_camera_stream_conf
     }
     started = true;
 
-    pipeline = gst_pipeline_new("camstream-m4-smoke");
+    pipeline = gst_pipeline_new("camstream-session-diagnostic");
     source = gst_element_factory_make("camstreamsrc", "camera");
     sink = gst_element_factory_make("fakesink", "sink");
     if (pipeline == NULL || source == NULL || sink == NULL)
@@ -241,7 +247,8 @@ static bool run_cycle(const char* identifier, const camstream_camera_stream_conf
             .height = active.height,
             .rate_numerator = active.frame_rate_numerator,
             .rate_denominator = active.frame_rate_denominator,
-            .duration = gst_util_uint64_scale(GST_SECOND, active.frame_rate_denominator, active.frame_rate_numerator),
+            .duration = gst_util_uint64_scale(
+                    GST_SECOND, active.frame_rate_denominator, active.frame_rate_numerator),
             .valid = true};
     g_mutex_init(&observed.mutex);
     g_object_set(sink, "signal-handoffs", TRUE, "sync", TRUE, NULL);
@@ -270,12 +277,14 @@ stop_pipeline:
     camstream_src_request_stop(CAMSTREAM_SRC(source));
     if (gst_element_set_state(pipeline, GST_STATE_NULL) == GST_STATE_CHANGE_FAILURE)
     {
-        fprintf(stderr, "Pipeline could not enter NULL; terminating with borrowed HAL context intact\n");
+        fprintf(stderr,
+                "Pipeline could not enter NULL; terminating with borrowed HAL context intact\n");
         fflush(stderr);
         _Exit(EXIT_FAILURE);
     }
     GstState final_state = GST_STATE_VOID_PENDING;
-    if (gst_element_get_state(pipeline, &final_state, NULL, 5 * GST_SECOND) != GST_STATE_CHANGE_SUCCESS ||
+    if (gst_element_get_state(pipeline, &final_state, NULL, 5 * GST_SECOND) !=
+                    GST_STATE_CHANGE_SUCCESS ||
             final_state != GST_STATE_NULL)
     {
         fprintf(stderr, "Pipeline did not quiesce; terminating with borrowed HAL context intact\n");
@@ -293,8 +302,8 @@ stop_pipeline:
     const uint32_t observed_count = observed.count;
     const bool metadata_valid = observed.valid;
     g_mutex_unlock(&observed.mutex);
-    printf("SUMMARY cycle=%" PRIu32 " frames=%" PRIu32 " requested=%" PRIu32 " metadata=%s\n", cycle, observed_count,
-            required_frames, metadata_valid ? "PASS" : "FAIL");
+    printf("SUMMARY cycle=%" PRIu32 " frames=%" PRIu32 " requested=%" PRIu32 " metadata=%s\n",
+            cycle, observed_count, required_frames, metadata_valid ? "PASS" : "FAIL");
     passed = passed && metadata_valid && observed_count >= required_frames;
     g_mutex_clear(&observed.mutex);
 
@@ -347,7 +356,10 @@ int main(int argc, char* argv[])
 {
     if (argc != 10)
     {
-        fprintf(stderr, "usage: %s BACKEND_SO PLUGIN_SO SOURCE WIDTH HEIGHT FPS_NUM FPS_DEN FRAMES CYCLES\n", argv[0]);
+        fprintf(stderr,
+                "usage: %s BACKEND_SO PLUGIN_SO SOURCE WIDTH HEIGHT FPS_NUM FPS_DEN FRAMES "
+                "CYCLES\n",
+                argv[0]);
         return 2;
     }
     uint32_t width = 0U;
@@ -356,12 +368,16 @@ int main(int argc, char* argv[])
     uint32_t rate_denominator = 0U;
     uint32_t frames = 0U;
     uint32_t cycles = 0U;
-    if (strlen(argv[3]) >= CAMSTREAM_CAMERA_MAX_SOURCE_ID_SIZE || !parse_positive(argv[4], G_MAXINT, &width) ||
-            !parse_positive(argv[5], G_MAXINT, &height) || !parse_positive(argv[6], G_MAXINT, &rate_numerator) ||
-            !parse_positive(argv[7], G_MAXINT, &rate_denominator) || !parse_positive(argv[8], 300U, &frames) ||
-            !parse_positive(argv[9], 5U, &cycles) || (width & 1U) != 0U)
+    if (strlen(argv[3]) >= CAMSTREAM_CAMERA_MAX_SOURCE_ID_SIZE ||
+            !parse_positive(argv[4], G_MAXINT, &width) ||
+            !parse_positive(argv[5], G_MAXINT, &height) ||
+            !parse_positive(argv[6], G_MAXINT, &rate_numerator) ||
+            !parse_positive(argv[7], G_MAXINT, &rate_denominator) ||
+            !parse_positive(argv[8], 300U, &frames) || !parse_positive(argv[9], 5U, &cycles) ||
+            (width & 1U) != 0U)
     {
-        fprintf(stderr, "invalid source, YUYV dimensions, frame rate, frame count or cycle count\n");
+        fprintf(stderr,
+                "invalid source, YUYV dimensions, frame rate, frame count or cycle count\n");
         return 2;
     }
     camstream_camera_stream_config_v1 requested = {.abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1,
@@ -378,7 +394,8 @@ int main(int argc, char* argv[])
     GstPlugin* plugin = gst_plugin_load_file(argv[2], &plugin_error);
     if (plugin == NULL)
     {
-        fprintf(stderr, "plugin load failed: %s\n", plugin_error == NULL ? "unknown" : plugin_error->message);
+        fprintf(stderr, "plugin load failed: %s\n",
+                plugin_error == NULL ? "unknown" : plugin_error->message);
         g_clear_error(&plugin_error);
         return 1;
     }
@@ -400,7 +417,8 @@ int main(int argc, char* argv[])
     }
     if (!passed)
     {
-        fprintf(stderr, "Session smoke failed; any unresolved context remains held until process exit\n");
+        fprintf(stderr,
+                "Session smoke failed; any unresolved context remains held until process exit\n");
         return 1;
     }
     status = camstream_camera_hal_unload_backend();

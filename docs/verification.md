@@ -2,7 +2,7 @@
 
 Verification is layered because a host regression, ARM build, firmware image, booted board and decoded Ubuntu video answer different questions. Record the exact RVM Git revision and dirty state, Buildroot revision and effective configuration, toolchain, image hash, board identity, camera mode and logs for each result.
 
-The [illustrative 30 FPS C270 request](architecture.md#purpose-and-example) is not a benchmark. Acceptance records the requested mode, driver-confirmed active mode and measured decoded receiver frames over time as distinct fields; the earlier M7 BBB report used a different 15 FPS request and different revision.
+The [illustrative 30 FPS C270 request](architecture.md#purpose-and-example) is not a benchmark. Acceptance records the requested mode, driver-confirmed active mode and measured decoded receiver frames over time as distinct fields; earlier BBB lab evidence used a different 15 FPS request and revision.
 
 ## Gates and acceptance
 
@@ -17,13 +17,83 @@ The [illustrative 30 FPS C270 request](architecture.md#purpose-and-example) is n
 | Board local | Boot identity, `v4l2-ctl`, plugin factories, Configure/Start/Stop in local mode | Driver-confirmed active mode, local frames, clean resource transitions and logs | Not remote decoded video |
 | End-to-end | Trusted-lab gRPC client plus single Ubuntu RTP/JPEG receiver | Two cycles, decoded count/caps/PTS/duration per cycle, status and board USB logs | Short runs do not prove sustained stability |
 
-The exact first-run and firmware commands are in [getting started](getting-started.md); do not maintain a second copy here. The suite is registered across [CMake test targets](../CMakeLists.txt): common logger, HAL/runtime/token/fault/loader, fake V4L2 configuration/streaming, simulated source, CameraService, gRPC and M7 network paths. The Buildroot package sets `BUILD_TESTING=OFF` and `CAMSTREAM_M4_SESSION_SMOKE=OFF`, then installs only the `Runtime` component; test and diagnostic executables are outside that firmware install. Run `git diff --check` and review changed-line formatting for a source patch; these are checks, not evidence of runtime behavior.
+The exact first-run and firmware commands are in [getting started](getting-started.md). With `BUILD_TESTING=ON`, `CAMSTREAM_ENABLE_GRPC=ON` and the default `CAMSTREAM_M1_GSTREAMER_SMOKE=ON`, current CMake registers these **19 default CTest entries**:
+
+| Source area | CTest entries |
+|---|---|
+| `libs/common/tests/` | `common-log-regressions`, `common-log-debug-regressions`, `common-log-clock-failure` |
+| `plugins/camstreamsrc/tests/` | `camstream-src-session` |
+| `apps/grpc-control/tests/` | `camstream-grpc-integration`, `grpc-server-options` |
+| `tests/build-compatibility/` | `language-c11-cpp17-linkage`, `gstreamer-dependency-smoke` |
+| `tests/camera-hal/` | `camera-hal-fault-regressions`, `camera-hal-runtime-regressions`, `camera-hal-dlclose-fault`, `camera-hal-reentrant-loader`, `camera-v4l2-enumeration-regressions`, `camera-v4l2-configuration-regressions`, `camera-v4l2-streaming-regressions` |
+| `tests/camera-service/` | `camera-service-regressions`, `camera-service-diagnostic-simulated` |
+| `tests/network/` | `network-pipeline-regressions`, `network-missing-encoder` |
+
+`CAMSTREAM_M4_SESSION_SMOKE=ON` additionally registers `camstream-session-diagnostic-simulated`. The `camstream-camera-v4l2-device-smoke` executable is a manual device utility; the network test's `--receive` mode is a manual Ubuntu decoded-frame receiver, not a CTest entry. The historical CMake option names `CAMSTREAM_M1_GSTREAMER_SMOKE` and `CAMSTREAM_M4_SESSION_SMOKE` remain supported for Buildroot compatibility. The Buildroot package sets `BUILD_TESTING=OFF`, disables those options and installs only the `Runtime` component. Run `git diff --check` and changed-line formatting checks for source patches; these are checks, not runtime evidence.
 
 For ABI changes, compile standalone public-header consumers in C11 and C++17, compare `sizeof`, alignment, every member offset, constants, exported HAL symbol names/types and ELF dependencies against an approved baseline. Backend SPI v2 binding has exact-size negotiation; public HAL v1 structures retain their documented size rules. A documentation-only change does not itself alter ABI, but this remains a release gate for future source changes.
 
 ## Current evidence boundary
 
-The approved baseline reports successful host regression and separate Buildroot firmware builds for BBB and Raspberry Pi 3 Model B+ ARM32. These are prior recorded results, not current-revision board runtime acceptance. BBB and Pi hardware verification is deferred. In particular, R5-F4/F5/F6 and M8-D/E/F must confirm actual boot, runtime packaging, plugin alias, camera operation and receiver playback on the corresponding boards. BBB genimage configuration confirmation remains a pre-flash step. An ARM image hash and ELF inspection cannot close those gates.
+The approved baseline reports successful host regression and separate Buildroot firmware builds for BBB and Raspberry Pi 3 Model B+ ARM32. These are prior recorded results, not current-revision board runtime acceptance. BBB and Pi hardware verification is deferred. In particular, deferred R5/M8 hardware gates must confirm actual boot, runtime packaging, plugin alias, camera operation and receiver playback on the corresponding boards. BBB genimage configuration confirmation remains a pre-flash step. An ARM image hash and ELF inspection cannot close those gates.
+
+The reviewed R7-F predecessor is HEAD `f964c2316d4a0a1a981802597d48213b6f162bd6` plus the
+**unstaged** R7-B/C/D/E changes and 20 new test files. The current working candidate also contains
+the source corrections described below. HEAD alone does not identify either candidate; use its
+corresponding patch and file manifest. No current-revision board run has occurred.
+
+| Current checkpoint evidence | Recorded result | Boundary |
+|---|---|---|
+| R7-A | Read-only source and standards audit; findings informed R7-B/C/D/E | Static review, not an executed test |
+| R7-B final readability candidate on the stated HEAD | Host `-Werror` build and 19/19 CTest PASS; 26 handwritten production files checked with clang-format 14; host/ARM HAL ABI and ARM cross-build checks reported PASS | Checkpoint candidate only; no board execution or current documentation validation |
+| R7-C test-organization candidate on the same HEAD | Clean host `-Werror` build and 19/19 default CTest PASS; optional diagnostic 1/1 PASS; `BUILD_TESTING=OFF` Runtime build/install and Buildroot package style check reported PASS | Renamed test sources and CMake registration; no new board result |
+
+### R7-F final-candidate local verification
+
+| Check | Result | Boundary |
+|---|---|---|
+| Clean Ubuntu GCC 11.4 host build with `-Werror`; full CTest | PASS, 19/19 | Simulated and fake-I/O coverage, not physical-camera execution |
+| Optional session diagnostic; manual V4L2 utility | Diagnostic 1/1 PASS; utility compiled with `-Werror` but was not run on a device | Optional build first required its simulated backend fixture |
+| Production `BUILD_TESTING=OFF` build and Runtime installation | PASS; only server, HAL, V4L2 backend and GStreamer plugin installed | No diagnostic, test or development files installed |
+| Public C11/C++17 headers and logger format probes | Three camera headers compiled in both languages; valid log calls 2/2 compiled, invalid calls 2/2 rejected | Compile-time checks only |
+| HAL/Backend SPI layout and symbols | Host and both ARM toolchains match the 78-value baseline; 19 HAL symbols match; protobuf schema unchanged | ABI/source compatibility, not target runtime |
+| BBB and Pi 3 B+ production ARM cross-builds with `-Werror` | PASS; installed server is ARM EABI5 hard-float; direct ELF dependencies found in target sysroot or Runtime install | No firmware rebuild, board boot or hardware run |
+| Combined ASan/UBSan host tests with LeakSanitizer disabled | 18/18 non-gRPC tests PASS; gRPC integration FAIL with the existing R5-F-SAN-01 UBSan bool-load and ASan allocation-size signatures | No full sanitizer PASS and no leak-freedom claim |
+| clang-format 14 | 52 handwritten production/test C/C++ sources and headers PASS | Static formatting check |
+
+The R7-F documentation check found 131 valid relative links/anchors, 30 shell blocks and one Python heredoc with valid syntax. All 13 Mermaid diagrams passed an isolated Mermaid parser after two sequence-label syntax corrections; visual rendering remains unverified because no compatible headless browser was available.
+
+### Engineering correctness source corrections
+
+The current local candidate corrects BBB Wi-Fi PID ownership (B-01), RVM init PID removal status
+(B-02), the GStreamer session test's failed-assertion cleanup (G-04), and Pi Wi-Fi cleanup reporting
+(M8-BC-06). These are source and host-fixture results, **not** board acceptance. Phase 1 results
+were recorded externally, but its original fixture runner and review artifacts are no longer at
+their recorded external path. The final review includes a clearly labeled reconstructed runner and
+new isolated fixture results; it does not claim byte-for-byte recovery of the original evidence.
+
+| Check | Recorded local result | Boundary |
+|---|---|---|
+| Clean host `-Werror` build and complete CTest after the four corrections | PASS, 19/19 | Simulated/fake I/O; no board run |
+| Isolated actual-script fixtures for both Wi-Fi scripts and RVM init | 33 named checks PASS; owned/unowned/stale PID, timeout, removal/preparation failure and partial startup | Temporary path substitution and command mocks, not target BusyBox runtime |
+| Forced post-PLAYING test assertion; focused ASan/UBSan session test | Expected failure and cleanup diagnostic; normal session 1/1 PASS; no sanitizer diagnostic observed in forced run | LeakSanitizer disabled; no leak-freedom claim; R5-F-SAN-01 unaffected |
+| Shell syntax, package check and formatting | Three scripts pass `sh -n` and host BusyBox `ash -n`; Buildroot check-package `-b` reports 0 warnings; changed C test passes clang-format 14 | No firmware rebuild or target execution |
+
+### Engineering quality closure final candidate
+
+The final local candidate is HEAD `f964c2316d4a0a1a981802597d48213b6f162bd6` plus the
+unstaged R7, engineering-correctness, documentation and three final contract-comment changes. Its
+external public-file inventory and cumulative patch identify the exact source; HEAD alone does not.
+Phase 3 used fresh, isolated host and board-toolchain application builds, not a firmware rebuild.
+
+| Phase 3 local check | Result | Boundary |
+|---|---|---|
+| GCC/G++ 11.4 host C11/C++17 `-Werror` build, default CTest, optional simulated session diagnostic, manual V4L2 utility build and `gst-inspect-1.0` discovery | PASS; 19/19 CTest and optional 1/1 | Manual utility was compiled, not run on a camera; plugin discovery does not prove frames |
+| `BUILD_TESTING=OFF` Runtime installation | PASS; server, HAL library, V4L2 backend and GStreamer plugin are the four installed artifacts | Host installation, not an image or board filesystem |
+| ASan/UBSan host suite with LeakSanitizer disabled | 18/18 non-gRPC CTest PASS; gRPC integration FAIL with the same first UBSan bool-load and ASan oversized-allocation signatures recorded before this candidate | R5-F-SAN-01 remains unresolved; no full sanitizer PASS or leak-freedom claim |
+| BBB and Pi 3 B+ Buildroot toolchain application cross-builds with `-Werror`; ARM C11/C++17 ABI probes; Runtime install | PASS; each server is ARM EABI5 hard-float, the named direct dependency files exist in target staging or Runtime output, and each Runtime install has four artifacts; all 78 ABI values and 19 HAL exports match the accepted baseline | Cross-build and file presence do not verify loader search paths. The Buildroot package's `libgstcamstreamsrc.so` alias in `/usr/lib` still needs final-image inspection; no firmware or board acceptance |
+| Isolated actual-script failure fixtures and forced post-PLAYING session failure | 33/33 reconstructed fixture scenarios PASS; forced host and sanitizer test exits 1 as intended with cleanup diagnostic | The original Phase 1 runner was unavailable at its recorded external path; the replacement is explicitly reconstructed from preserved scenario evidence and current scripts. No live host or board service was signaled |
+| clang-format 14, shell syntax, Buildroot `check-package -b`, public links and Mermaid grammar | PASS; 52 source/header files, 0 package warnings, 131 links, 13 parser checks | Mermaid visual rendering remains NOT VERIFIED without a headless browser |
 
 ### Historical M7 lab evidence
 
@@ -43,8 +113,9 @@ The available BBB R5-F3 `sdcard.img` is **285,213,184 bytes**, but its DOS parti
 
 ## Open risks and release decisions
 
-- **R5-F-SAN-01:** the host gRPC integration failure reproduces on both baseline and R5 under combined ASan/UBSan and ASan-only; UBSan-only passes. A minimal gRPC reproducer fails without RVM code. Root cause remains unresolved; LeakSanitizer was disabled. The owner accepted progression only, not sanitizer PASS, upstream attribution, leak freedom or final production risk. Reassess with target evidence and an explicit residual-risk decision during R5-F6.
-- **M8-BC-06:** the Pi Wi-Fi init script may mask stale PID-file removal failure through an explicit `return 0`; some preparatory `mkdir`/`rm` failures are not checked directly. Accepted for trusted-lab implementation, without a claim of complete cleanup-error coverage.
+- **R5-F-SAN-01:** the host gRPC integration failure reproduces on both baseline and R5 under combined ASan/UBSan and ASan-only; UBSan-only passes. A minimal gRPC reproducer fails without RVM code. Root cause remains unresolved; LeakSanitizer was disabled. The owner accepted progression only, not sanitizer PASS, upstream attribution, leak freedom or final production risk. Reassess with target evidence and an explicit residual-risk decision before final production acceptance.
+- **M8-BC-06:** the current Pi Wi-Fi source now checks stale/final PID-file removal and required startup preparation. Isolated host failure fixtures pass; Raspberry Pi runtime behavior remains **NOT VERIFIED**.
+- **Diagnostic precedence:** error and cleanup diagnostics have an unresolved precedence policy; do not infer a new result contract or claim this behavior corrected by documentation changes.
 - **Board acceptance:** BBB genimage preflight, real camera capability/active mode, repeated Stop/Restart, USB/reset logs, Pi network provisioning and both boards' decoded Ubuntu video remain owner-run.
 - **Release:** the package uses `SITE_METHOD=local` and `REDISTRIBUTE=NO`. An immutable source revision, owner-selected license, third-party notices, source/history/privacy review and firmware redistribution decision are still required. There is no `LICENSE` file to infer a grant from.
 

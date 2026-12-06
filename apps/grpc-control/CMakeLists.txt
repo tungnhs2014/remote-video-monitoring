@@ -60,7 +60,7 @@ INSTALL(TARGETS camstream-grpc-server RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR
 INSTALL(TARGETS camstream-grpc-client RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 IF(BUILD_TESTING)
-    TARGET_COMPILE_DEFINITIONS(camstream-grpc-adapter PUBLIC CAMSTREAM_M6_TESTING)
+    TARGET_COMPILE_DEFINITIONS(camstream-grpc-adapter PUBLIC CAMSTREAM_CONTROL_TESTING)
 
     ADD_EXECUTABLE(camstream-grpc-integration-test tests/integration_test.cpp)
 
@@ -74,4 +74,12 @@ IF(BUILD_TESTING)
             $<TARGET_FILE:camstream-camera-backend-simulated>
             $<TARGET_FILE:gstcamstreamsrc>)
     SET_TESTS_PROPERTIES(camstream-grpc-integration PROPERTIES TIMEOUT 30)
+
+    ADD_EXECUTABLE(camstream-grpc-server-options-test tests/server_options_test.cpp)
+    TARGET_COMPILE_FEATURES(camstream-grpc-server-options-test PRIVATE cxx_std_17)
+    TARGET_COMPILE_OPTIONS(camstream-grpc-server-options-test PRIVATE -Wall -Wextra -Wpedantic)
+
+    ADD_TEST(NAME grpc-server-options
+        COMMAND camstream-grpc-server-options-test $<TARGET_FILE:camstream-grpc-server>)
+    SET_TESTS_PROPERTIES(grpc-server-options PROPERTIES TIMEOUT 10)
 ENDIF()

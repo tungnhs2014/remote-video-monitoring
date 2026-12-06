@@ -68,7 +68,10 @@ stop()
 		''|*[!0-9]*) echo 'FAIL: invalid pidfile' >&2; return 1 ;;
 	esac
 	if ! kill -0 "$pid" 2>/dev/null; then
-		rm -f "$PIDFILE"
+		if ! rm -f "$PIDFILE"; then
+			echo 'FAIL: cannot remove stale pidfile' >&2
+			return 1
+		fi
 		echo 'not running'
 		return 0
 	fi
@@ -88,7 +91,10 @@ stop()
 		return 1
 	fi
 
-	rm -f "$PIDFILE"
+	if ! rm -f "$PIDFILE"; then
+		echo 'FAIL: cannot remove pidfile' >&2
+		return 1
+	fi
 	echo OK
 }
 

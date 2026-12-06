@@ -10,10 +10,13 @@ V4L2 is the **userspace API** to the Linux V4L2 framework; `uvcvideo` is the sta
 
 ```mermaid
 flowchart LR
-    P["camstreamsrc: public HAL caller"] --> F["HAL facade"] --> C["Core: state and public tokens"]
-    C --> R["Runtime: binding and module refs"]
+    S["CameraService: HAL and module client owner"] -->|"camera operations"| F["HAL facade"]
+    S -->|"HAL load / unload"| F
+    P["camstreamsrc: borrowed HAL caller"] --> F --> C["Core: state and public tokens"]
+    F -->|"module load / unload"| R["Runtime: binding and module refs"]
+    C -->|"create reservation / instance accounting"| R
     C -->|"SPI v2 callbacks"| V["V4L2 backend"]
-    C -->|"same callbacks in tests"| S["Simulated backend"]
+    C -->|"same callbacks in tests"| SIM["Simulated backend"]
     V -->|"V4L2 ioctl / mmap"| K["Linux V4L2 framework / uvcvideo driver"]
 ```
 
@@ -61,7 +64,7 @@ sequenceDiagram
     R-->>S: module client reference
     S->>C: create(camera)
     C->>R: reserve create transaction
-    R-->>C: bound operation table; reservation active
+    R-->>C: bound operation table with active reservation
     C->>O: camera_create callback (outside registry lock)
     O->>I: allocate private state
     I-->>O: private instance pointer

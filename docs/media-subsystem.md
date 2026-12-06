@@ -8,11 +8,14 @@ GStreamer turns the HAL's temporary camera frame view into independently owned m
 
 ```mermaid
 flowchart LR
-    H["HAL YUYV frame"] --> S["camstreamsrc: copy and release"]
-    S -->|"local mode"| F["fakesink"]
-    S -->|"network mode"| Q["queue: 2 buffers, drop old"] --> J["jpegenc"] --> P["rtpjpegpay"] --> U["udpsink"]
-    U -->|"RTP/JPEG UDP"| R["Ubuntu: udpsrc → rtpjitterbuffer → rtpjpegdepay → jpegdec → videoconvert → video sink"]
+    H["HAL: borrowed YUYV frame"] --> S["camstreamsrc: YUY2 copy; release HAL token"]
+    S -->|"local mode only: raw GstBuffer"| F["fakesink"]
+    S -->|"network mode only: raw GstBuffer"| Q["queue: 2 buffers; drop oldest"]
+    Q --> J["jpegenc: JPEG image"] --> P["rtpjpegpay: RTP packets"] --> U["udpsink: UDP datagrams"]
+    U -->|"RTP/JPEG over UDP"| R["Ubuntu: udpsrc → jitterbuffer → depay → decode → video sink"]
 ```
+
+The Controller selects exactly one of these two graphs per session. Arrows after `camstreamsrc` carry GStreamer buffers through element links; only `udpsink` sends UDP datagrams. The receiver is a separate process on Ubuntu.
 
 The controller creates, links and starts the selected graph. Network mode uses a two-buffer downstream-leaky queue so a slow encoder does not grow unbounded queued frames. `rtpjpegpay` uses static payload type 26 and a 1200-byte Maximum Transmission Unit (MTU). RTP-JPEG has additional active-dimension constraints (multiples of eight, at most 2040) beyond the local source's YUYV/even-width and representability checks. The destination is a numeric IPv4 address and UDP port selected when the server starts, not a per-RPC field. The Ubuntu receiver pipeline is documented with runnable commands in [getting started](getting-started.md#receive-video-on-ubuntu).
 

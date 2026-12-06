@@ -46,12 +46,13 @@ bool expect(bool condition, const char* step)
 {
     if (!condition)
     {
-        std::fprintf(stderr, "M5 service test failed: %s\n", step);
+        std::fprintf(stderr, "CameraService regression failed: %s\n", step);
     }
     return condition;
 }
 
-camstream_camera_stream_config_v1 request(const char* source, std::uint32_t width, std::uint32_t height)
+camstream_camera_stream_config_v1 request(
+        const char* source, std::uint32_t width, std::uint32_t height)
 {
     camstream_camera_stream_config_v1 config{};
     config.abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1;
@@ -75,7 +76,8 @@ bool wait_for(camstream::CameraService& service, std::uint64_t frames, bool faul
         {
             return true;
         }
-        if (!fault_expected && status.state == camstream::CameraServiceState::Streaming && status.frames >= frames)
+        if (!fault_expected && status.state == camstream::CameraServiceState::Streaming &&
+                status.frames >= frames)
         {
             return true;
         }
@@ -138,7 +140,8 @@ int main(int argc, char* argv[])
     const auto simulated_request = request("simulated0", 64U, 48U);
     camstream::CameraService service;
 
-    if (!expect(!service.configure("/missing/backend.so", plugin, simulated_request).success, "missing backend") ||
+    if (!expect(!service.configure("/missing/backend.so", plugin, simulated_request).success,
+                "missing backend") ||
             !expect(service.status().state == camstream::CameraServiceState::Idle, "load rollback"))
     {
         return 1;
@@ -146,15 +149,18 @@ int main(int argc, char* argv[])
     for (unsigned cycle = 0U; cycle < 3U; ++cycle)
     {
         if (!expect(service.configure(simulated, plugin, simulated_request).success, "configure") ||
-                !expect(service.configure(simulated, plugin, simulated_request).success, "idempotent configure") ||
+                !expect(service.configure(simulated, plugin, simulated_request).success,
+                        "idempotent configure") ||
                 !expect(!service.configure(simulated, plugin, request("other", 64U, 48U)).success,
                         "different configure rejected") ||
                 !expect(service.status().active.width == 64U, "active configuration") ||
                 !expect(service.start().success, "start") ||
                 !expect(!service.start().success, "duplicate start rejected") ||
-                !expect(wait_for(service, 3U, false), "frame delivery") || !expect(service.stop().success, "stop") ||
+                !expect(wait_for(service, 3U, false), "frame delivery") ||
+                !expect(service.stop().success, "stop") ||
                 !expect(service.stop().success, "repeated stop") ||
-                !expect(service.status().state == camstream::CameraServiceState::Idle, "idle after stop"))
+                !expect(service.status().state == camstream::CameraServiceState::Idle,
+                        "idle after stop"))
         {
             return 1;
         }
@@ -164,19 +170,23 @@ int main(int argc, char* argv[])
     const std::uint64_t generation_before_rejection = service.status().generation;
     const auto unsupported_result = service.configure(faults, plugin, unsupported_request);
     const auto rejected_status = service.status();
-    if (!expect(!unsupported_result.success && unsupported_result.hal_status == CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED,
+    if (!expect(!unsupported_result.success &&
+                        unsupported_result.hal_status == CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED,
                 "unsupported active mode rejected during Configure") ||
             !expect(rejected_status.state == camstream::CameraServiceState::Idle &&
-                        rejected_status.generation == generation_before_rejection,
+                            rejected_status.generation == generation_before_rejection,
                     "unsupported active mode rolls back without generation change") ||
             !expect(!service.start().success, "Start requires a committed configuration") ||
-            !expect(service.configure(simulated, plugin, simulated_request).success, "Configure after active mode rollback") ||
-            !expect(service.start().success && service.stop().success, "Start/Stop after active mode rollback"))
+            !expect(service.configure(simulated, plugin, simulated_request).success,
+                    "Configure after active mode rollback") ||
+            !expect(service.start().success && service.stop().success,
+                    "Start/Stop after active mode rollback"))
     {
         return 1;
     }
 
-    if (!expect(service.configure(simulated, plugin, simulated_request).success, "exception test configure") ||
+    if (!expect(service.configure(simulated, plugin, simulated_request).success,
+                "exception test configure") ||
             !expect(service.start().success, "exception test start"))
     {
         return 1;
@@ -213,18 +223,20 @@ int main(int argc, char* argv[])
     if (!expect(service.configure(simulated, "/missing/plugin.so", simulated_request).success,
                 "configure before plugin failure") ||
             !expect(!service.start().success, "plugin start failure") ||
-            !expect(service.status().state == camstream::CameraServiceState::Idle, "plugin failure rollback"))
+            !expect(service.status().state == camstream::CameraServiceState::Idle,
+                    "plugin failure rollback"))
     {
         return 1;
     }
 
-    if (!expect(service.configure(faults, plugin, request("gated-release", 2U, 2U)).success, "gated fault configure"))
+    if (!expect(service.configure(faults, plugin, request("gated-release", 2U, 2U)).success,
+                "gated fault configure"))
     {
         return 1;
     }
     FaultHooks hooks = load_fault_hooks(faults);
-    if (!expect(hooks.module != nullptr && hooks.wait_active != nullptr && hooks.release_wait != nullptr &&
-                        hooks.release_failed != nullptr,
+    if (!expect(hooks.module != nullptr && hooks.wait_active != nullptr &&
+                        hooks.release_wait != nullptr && hooks.release_failed != nullptr,
                 "fault seam loaded") ||
             !expect(service.start().success, "gated fault start") ||
             !expect(wait_until(hooks.wait_active), "fault wait entered"))
@@ -238,18 +250,21 @@ int main(int argc, char* argv[])
     }
     const auto fault_stop = service.stop(); // No preceding status poll may consume the bus error.
     if (!expect(!fault_stop.success, "Stop reports queued source error") ||
-            !expect(service.status().state == camstream::CameraServiceState::Idle, "fault cleanup idle"))
+            !expect(service.status().state == camstream::CameraServiceState::Idle,
+                    "fault cleanup idle"))
     {
         return 1;
     }
     dlclose(hooks.module);
 
-    if (!expect(service.configure(faults, plugin, request("blocked-wait", 2U, 2U)).success, "blocked wait configure"))
+    if (!expect(service.configure(faults, plugin, request("blocked-wait", 2U, 2U)).success,
+                "blocked wait configure"))
     {
         return 1;
     }
     hooks = load_fault_hooks(faults);
-    if (!expect(hooks.module != nullptr && hooks.wait_active != nullptr && hooks.release_wait != nullptr,
+    if (!expect(hooks.module != nullptr && hooks.wait_active != nullptr &&
+                        hooks.release_wait != nullptr,
                 "blocked wait seam loaded") ||
             !expect(service.start().success, "blocked wait start") ||
             !expect(wait_until(hooks.wait_active), "blocked callback entered"))
@@ -266,19 +281,23 @@ int main(int argc, char* argv[])
                 stop_ok = service.stop().success;
                 stopped.store(true, std::memory_order_release);
             });
-    const bool entered = wait_until([&stop_entered]() { return stop_entered.load(std::memory_order_acquire); });
-    const bool quiescence = wait_until([&service]() { return service.quiescence_started_for_test(); });
-    const bool waited_for_callback = entered && quiescence && !stopped.load(std::memory_order_acquire);
+    const bool entered =
+            wait_until([&stop_entered]() { return stop_entered.load(std::memory_order_acquire); });
+    const bool quiescence =
+            wait_until([&service]() { return service.quiescence_started_for_test(); });
+    const bool waited_for_callback =
+            entered && quiescence && !stopped.load(std::memory_order_acquire);
     hooks.release_wait();
     stopper.join();
     dlclose(hooks.module);
     if (!expect(waited_for_callback, "Stop awaited in-flight callback") ||
             !expect(stop_ok, "quiescent Stop succeeded") ||
-            !expect(service.status().state == camstream::CameraServiceState::Idle, "blocked cleanup idle"))
+            !expect(service.status().state == camstream::CameraServiceState::Idle,
+                    "blocked cleanup idle"))
     {
         return 1;
     }
 
-    std::puts("M5 service lifecycle and fault regressions: PASS");
+    std::puts("CameraService lifecycle and fault regressions: PASS");
     return 0;
 }

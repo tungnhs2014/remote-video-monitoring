@@ -8,16 +8,16 @@ TARGET_COMPILE_OPTIONS(camstream-camera-hal-regression-tests PRIVATE -Wall -Wext
 TARGET_LINK_LIBRARIES(camstream-camera-hal-regression-tests PRIVATE
     camstream::camera-hal Threads::Threads)
 
-ADD_LIBRARY(camstream-camera-backend-no-registration MODULE src/backend_no_registration.cpp)
-ADD_LIBRARY(camstream-camera-backend-invalid-descriptor MODULE src/backend_invalid_descriptor.cpp)
+ADD_LIBRARY(camstream-camera-backend-no-registration MODULE doubles/backend_no_registration.cpp)
+ADD_LIBRARY(camstream-camera-backend-invalid-descriptor MODULE doubles/backend_invalid_descriptor.cpp)
 ADD_LIBRARY(camstream-camera-backend-duplicate-registration MODULE
-    src/backend_duplicate_registration.cpp)
-ADD_LIBRARY(camstream-camera-backend-blocking-create MODULE src/backend_blocking_create.cpp)
-ADD_LIBRARY(camstream-camera-backend-faults MODULE src/backend_faults.c)
+    doubles/backend_duplicate_registration.cpp)
+ADD_LIBRARY(camstream-camera-backend-blocking-create MODULE doubles/backend_blocking_create.cpp)
+ADD_LIBRARY(camstream-camera-backend-faults MODULE doubles/backend_faults.c)
 
 FOREACH(binding_failure_mode RANGE 1 5)
     ADD_LIBRARY(camstream-camera-backend-binding-failure-${binding_failure_mode} MODULE
-        src/backend_binding_failure.c)
+        doubles/backend_binding_failure.c)
     TARGET_COMPILE_DEFINITIONS(camstream-camera-backend-binding-failure-${binding_failure_mode}
         PRIVATE CAMSTREAM_BINDING_FAILURE_MODE=${binding_failure_mode})
     TARGET_COMPILE_FEATURES(camstream-camera-backend-binding-failure-${binding_failure_mode}
@@ -28,7 +28,7 @@ FOREACH(binding_failure_mode RANGE 1 5)
         PRIVATE camstream::camera-hal)
 ENDFOREACH()
 
-ADD_LIBRARY(camstream-camera-backend-legacy-hook MODULE src/backend_legacy_hook.c)
+ADD_LIBRARY(camstream-camera-backend-legacy-hook MODULE doubles/backend_legacy_hook.c)
 
 TARGET_COMPILE_FEATURES(camstream-camera-backend-legacy-hook PRIVATE c_std_11)
 TARGET_COMPILE_OPTIONS(camstream-camera-backend-legacy-hook PRIVATE -Wall -Wextra -Wpedantic)
@@ -113,11 +113,11 @@ ADD_TEST(NAME camera-hal-dlclose-fault
     COMMAND camstream-camera-runtime-dlclose-fault $<TARGET_FILE:camstream-camera-backend-simulated>)
 
 ADD_LIBRARY(camstream-camera-backend-reentrant-valid MODULE
-    src/backend_reentrant_transition.c
-    src/backend_faults.c)
+    doubles/backend_reentrant_transition.c
+    doubles/backend_faults.c)
 ADD_LIBRARY(camstream-camera-backend-reentrant-invalid MODULE
-    src/backend_reentrant_transition.c
-    src/backend_binding_failure.c)
+    doubles/backend_reentrant_transition.c
+    doubles/backend_binding_failure.c)
 
 TARGET_COMPILE_DEFINITIONS(camstream-camera-backend-reentrant-invalid PRIVATE
     CAMSTREAM_BINDING_FAILURE_MODE=4)
@@ -156,23 +156,23 @@ TARGET_COMPILE_OPTIONS(camstream-camera-backend-v4l2-fake PRIVATE -Wall -Wextra 
 TARGET_LINK_LIBRARIES(camstream-camera-backend-v4l2-fake PRIVATE
     camstream::camera-hal camstream::common-log)
 
-ADD_EXECUTABLE(camstream-camera-v4l2-phase1-tests src/v4l2_phase1_regression.c)
+ADD_EXECUTABLE(camstream-camera-v4l2-regression-tests src/v4l2_backend_regression.c)
 
-SET_TARGET_PROPERTIES(camstream-camera-v4l2-phase1-tests PROPERTIES ENABLE_EXPORTS YES)
-TARGET_COMPILE_FEATURES(camstream-camera-v4l2-phase1-tests PRIVATE c_std_11)
-TARGET_COMPILE_OPTIONS(camstream-camera-v4l2-phase1-tests PRIVATE -Wall -Wextra -Wpedantic)
-TARGET_LINK_LIBRARIES(camstream-camera-v4l2-phase1-tests PRIVATE camstream::camera-hal)
+SET_TARGET_PROPERTIES(camstream-camera-v4l2-regression-tests PROPERTIES ENABLE_EXPORTS YES)
+TARGET_COMPILE_FEATURES(camstream-camera-v4l2-regression-tests PRIVATE c_std_11)
+TARGET_COMPILE_OPTIONS(camstream-camera-v4l2-regression-tests PRIVATE -Wall -Wextra -Wpedantic)
+TARGET_LINK_LIBRARIES(camstream-camera-v4l2-regression-tests PRIVATE camstream::camera-hal)
 
-ADD_DEPENDENCIES(camstream-camera-v4l2-phase1-tests camstream-camera-backend-v4l2-fake)
-ADD_TEST(NAME camera-v4l2-phase1-regressions
-    COMMAND camstream-camera-v4l2-phase1-tests $<TARGET_FILE:camstream-camera-backend-v4l2-fake>)
+ADD_DEPENDENCIES(camstream-camera-v4l2-regression-tests camstream-camera-backend-v4l2-fake)
+ADD_TEST(NAME camera-v4l2-enumeration-regressions
+    COMMAND camstream-camera-v4l2-regression-tests $<TARGET_FILE:camstream-camera-backend-v4l2-fake>)
 
 ADD_TEST(NAME camera-v4l2-configuration-regressions
-    COMMAND camstream-camera-v4l2-phase1-tests
+    COMMAND camstream-camera-v4l2-regression-tests
         $<TARGET_FILE:camstream-camera-backend-v4l2-fake> --configuration)
 
 ADD_TEST(NAME camera-v4l2-streaming-regressions
-    COMMAND camstream-camera-v4l2-phase1-tests
+    COMMAND camstream-camera-v4l2-regression-tests
         $<TARGET_FILE:camstream-camera-backend-v4l2-fake> --streaming)
 
 ADD_EXECUTABLE(camstream-camera-v4l2-device-smoke src/v4l2_device_smoke.c)

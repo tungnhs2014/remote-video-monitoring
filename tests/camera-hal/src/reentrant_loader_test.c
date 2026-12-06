@@ -122,8 +122,8 @@ static int check_other_thread_wait(const char* path)
     gate_enabled = false;
 
     const bool constructor_ok = check_transition("gated constructor", 0) == 0;
-    const unsigned int references =
-            (first_status == CAMSTREAM_CAMERA_STATUS_OK ? 1U : 0U) + (second_status == CAMSTREAM_CAMERA_STATUS_OK ? 1U : 0U);
+    const unsigned int references = (first_status == CAMSTREAM_CAMERA_STATUS_OK ? 1U : 0U) +
+                                    (second_status == CAMSTREAM_CAMERA_STATUS_OK ? 1U : 0U);
     bool unload_ok = true;
     for (unsigned int index = 0U; index < references; ++index)
     {
@@ -132,11 +132,14 @@ static int check_other_thread_wait(const char* path)
             unload_ok = false;
         }
     }
-    const bool destructor_ok = references != 0U && unload_ok && check_transition("gated destructor", 1) == 0;
-    if (returned_early || first_status != CAMSTREAM_CAMERA_STATUS_OK || second_status != CAMSTREAM_CAMERA_STATUS_OK || !constructor_ok ||
-            !unload_ok || !destructor_ok)
+    const bool destructor_ok =
+            references != 0U && unload_ok && check_transition("gated destructor", 1) == 0;
+    if (returned_early || first_status != CAMSTREAM_CAMERA_STATUS_OK ||
+            second_status != CAMSTREAM_CAMERA_STATUS_OK || !constructor_ok || !unload_ok ||
+            !destructor_ok)
     {
-        fprintf(stderr, "other-thread Loading wait failed: early=%d first=%d second=%d\n", returned_early, first_status, second_status);
+        fprintf(stderr, "other-thread Loading wait failed: early=%d first=%d second=%d\n",
+                returned_early, first_status, second_status);
         return 1;
     }
     return 0;
@@ -147,7 +150,8 @@ const char* camstream_test_reentrant_path(void)
     return active_path;
 }
 
-void camstream_test_record_reentrant_status(int phase, camstream_camera_status_t load_status, camstream_camera_status_t unload_status)
+void camstream_test_record_reentrant_status(
+        int phase, camstream_camera_status_t load_status, camstream_camera_status_t unload_status)
 {
     if (phase < 0 || phase > 1)
     {
@@ -163,8 +167,8 @@ static int check_transition(const char* label, int phase)
     if (call_count[phase] != 1U || load_result[phase] != CAMSTREAM_CAMERA_STATUS_INVALID_STATE ||
             unload_result[phase] != CAMSTREAM_CAMERA_STATUS_INVALID_STATE)
     {
-        fprintf(stderr, "%s: phase %d call count %u, load %d, unload %d\n", label, phase, call_count[phase], load_result[phase],
-                unload_result[phase]);
+        fprintf(stderr, "%s: phase %d call count %u, load %d, unload %d\n", label, phase,
+                call_count[phase], load_result[phase], unload_result[phase]);
         return 1;
     }
     return 0;
@@ -190,8 +194,10 @@ int main(int argc, char** argv)
 
     active_path = argv[1];
     reset_observations();
-    if (camstream_camera_hal_load_backend(active_path) != CAMSTREAM_CAMERA_STATUS_OK || check_transition("valid constructor", 0) != 0 ||
-            camstream_camera_hal_unload_backend() != CAMSTREAM_CAMERA_STATUS_OK || check_transition("valid destructor", 1) != 0)
+    if (camstream_camera_hal_load_backend(active_path) != CAMSTREAM_CAMERA_STATUS_OK ||
+            check_transition("valid constructor", 0) != 0 ||
+            camstream_camera_hal_unload_backend() != CAMSTREAM_CAMERA_STATUS_OK ||
+            check_transition("valid destructor", 1) != 0)
     {
         fprintf(stderr, "valid-module transition failed\n");
         return 1;
@@ -200,7 +206,8 @@ int main(int argc, char** argv)
     active_path = argv[2];
     reset_observations();
     if (camstream_camera_hal_load_backend(active_path) != CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED ||
-            check_transition("rejected constructor", 0) != 0 || check_transition("rejected destructor", 1) != 0)
+            check_transition("rejected constructor", 0) != 0 ||
+            check_transition("rejected destructor", 1) != 0)
     {
         fprintf(stderr, "rejected-module cleanup transition failed\n");
         return 1;

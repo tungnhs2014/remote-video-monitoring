@@ -4,14 +4,14 @@
 #include <stdio.h>
 #include <string.h>
 
-#define CHECK(condition)                                                                                               \
-    do                                                                                                                 \
-    {                                                                                                                  \
-        if (!(condition))                                                                                              \
-        {                                                                                                              \
-            fprintf(stderr, "HAL C regression failed at line %d: %s\n", __LINE__, #condition);                         \
-            return 1;                                                                                                  \
-        }                                                                                                              \
+#define CHECK(condition)                                                                           \
+    do                                                                                             \
+    {                                                                                              \
+        if (!(condition))                                                                          \
+        {                                                                                          \
+            fprintf(stderr, "HAL C regression failed at line %d: %s\n", __LINE__, #condition);     \
+            return 1;                                                                              \
+        }                                                                                          \
     } while (0)
 
 static int prepare_camera(camstream_camera* camera, const char* source)
@@ -27,7 +27,8 @@ static int prepare_camera(camstream_camera* camera, const char* source)
             .abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1,
             .struct_size = sizeof(requested),
     };
-    CHECK(camstream_camera_get_stream_configuration(camera, 0U, &requested) == CAMSTREAM_CAMERA_STATUS_OK);
+    CHECK(camstream_camera_get_stream_configuration(camera, 0U, &requested) ==
+            CAMSTREAM_CAMERA_STATUS_OK);
     camstream_camera_stream_config_v1 active = {
             .abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1,
             .struct_size = sizeof(active),
@@ -49,10 +50,12 @@ static int test_failed_release(const char* module)
     };
     CHECK(camstream_camera_acquire_frame(camera, &frame) == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(frame.frame_token != 0U);
-    CHECK(camstream_camera_release_frame(camera, frame.frame_token) == CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR);
+    CHECK(camstream_camera_release_frame(camera, frame.frame_token) ==
+            CAMSTREAM_CAMERA_STATUS_RESOURCE_ERROR);
     CHECK(camstream_camera_stop(camera) == CAMSTREAM_CAMERA_STATUS_INVALID_STATE);
     CHECK(camstream_camera_release_frame(camera, frame.frame_token) == CAMSTREAM_CAMERA_STATUS_OK);
-    CHECK(camstream_camera_release_frame(camera, frame.frame_token) == CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
+    CHECK(camstream_camera_release_frame(camera, frame.frame_token) ==
+            CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
     CHECK(camstream_camera_stop(camera) == CAMSTREAM_CAMERA_STATUS_OK);
     CHECK(camstream_camera_close(camera) == CAMSTREAM_CAMERA_STATUS_OK);
     camstream_camera_destroy(camera);
@@ -96,7 +99,8 @@ static int test_public_header_validation(const char* module)
             .abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1,
             .struct_size = sizeof(capabilities) - 1U,
     };
-    CHECK(camstream_camera_get_capabilities(camera, &capabilities) == CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
+    CHECK(camstream_camera_get_capabilities(camera, &capabilities) ==
+            CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
     struct
     {
         camstream_camera_capabilities_v1 base;
@@ -108,10 +112,12 @@ static int test_public_header_validation(const char* module)
                             .struct_size = sizeof(extended_capabilities),
                     },
     };
-    CHECK(camstream_camera_get_capabilities(camera, &extended_capabilities.base) == CAMSTREAM_CAMERA_STATUS_OK);
+    CHECK(camstream_camera_get_capabilities(camera, &extended_capabilities.base) ==
+            CAMSTREAM_CAMERA_STATUS_OK);
     capabilities.struct_size = sizeof(capabilities);
     capabilities.abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1 + 1U;
-    CHECK(camstream_camera_get_capabilities(camera, &capabilities) == CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
+    CHECK(camstream_camera_get_capabilities(camera, &capabilities) ==
+            CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT);
     CHECK(camstream_camera_close(camera) == CAMSTREAM_CAMERA_STATUS_OK);
     camstream_camera_destroy(camera);
     CHECK(camstream_camera_hal_unload_backend() == CAMSTREAM_CAMERA_STATUS_OK);

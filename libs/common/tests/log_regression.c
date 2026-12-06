@@ -65,7 +65,8 @@ static bool begin_capture(log_capture* capture)
 static bool end_capture(log_capture* capture)
 {
     const bool flushed = fflush(stderr) == 0;
-    const bool restored = capture->saved_stderr >= 0 && dup2(capture->saved_stderr, STDERR_FILENO) >= 0;
+    const bool restored =
+            capture->saved_stderr >= 0 && dup2(capture->saved_stderr, STDERR_FILENO) >= 0;
     if (capture->saved_stderr >= 0)
     {
         (void)close(capture->saved_stderr);
@@ -115,8 +116,8 @@ static bool check_records(FILE* file)
         char message[128] = {0};
         uint64_t timestamp = 0U;
         int consumed = 0;
-        if (sscanf(line, "camstream-%15[a-z] %15[A-Z]: mono_ms=%" SCNu64 " %127[^\n]%n", module, level, &timestamp, message, &consumed) !=
-                        4 ||
+        if (sscanf(line, "camstream-%15[a-z] %15[A-Z]: mono_ms=%" SCNu64 " %127[^\n]%n", module,
+                    level, &timestamp, message, &consumed) != 4 ||
                 consumed <= 0 || line[consumed] != '\n' || line[consumed + 1] != '\0')
         {
             return false;
@@ -124,7 +125,8 @@ static bool check_records(FILE* file)
         (void)timestamp;
         ++total_records;
 
-        if (strcmp(module, "test") == 0 && strcmp(level, "ERROR") == 0 && strcmp(message, "severity=error") == 0)
+        if (strcmp(module, "test") == 0 && strcmp(level, "ERROR") == 0 &&
+                strcmp(message, "severity=error") == 0)
         {
             if (seen_error)
             {
@@ -132,7 +134,8 @@ static bool check_records(FILE* file)
             }
             seen_error = true;
         }
-        else if (strcmp(module, "test") == 0 && strcmp(level, "WARN") == 0 && strcmp(message, "severity=warn") == 0)
+        else if (strcmp(module, "test") == 0 && strcmp(level, "WARN") == 0 &&
+                 strcmp(message, "severity=warn") == 0)
         {
             if (seen_warn)
             {
@@ -140,7 +143,8 @@ static bool check_records(FILE* file)
             }
             seen_warn = true;
         }
-        else if (strcmp(module, "test") == 0 && strcmp(level, "INFO") == 0 && strcmp(message, "severity=info") == 0)
+        else if (strcmp(module, "test") == 0 && strcmp(level, "INFO") == 0 &&
+                 strcmp(message, "severity=info") == 0)
         {
             if (seen_info)
             {
@@ -148,7 +152,8 @@ static bool check_records(FILE* file)
             }
             seen_info = true;
         }
-        else if (strcmp(module, "other") == 0 && strcmp(level, "WARN") == 0 && strcmp(message, "other=module") == 0)
+        else if (strcmp(module, "other") == 0 && strcmp(level, "WARN") == 0 &&
+                 strcmp(message, "other=module") == 0)
         {
             if (seen_other)
             {
@@ -156,7 +161,8 @@ static bool check_records(FILE* file)
             }
             seen_other = true;
         }
-        else if (strcmp(module, "test") == 0 && strcmp(level, "DEBUG") == 0 && strcmp(message, "debug=direct") == 0)
+        else if (strcmp(module, "test") == 0 && strcmp(level, "DEBUG") == 0 &&
+                 strcmp(message, "debug=direct") == 0)
         {
             if (seen_direct_debug)
             {
@@ -164,7 +170,8 @@ static bool check_records(FILE* file)
             }
             seen_direct_debug = true;
         }
-        else if (strcmp(module, "test") == 0 && strcmp(level, "DEBUG") == 0 && strcmp(message, "debug=macro") == 0)
+        else if (strcmp(module, "test") == 0 && strcmp(level, "DEBUG") == 0 &&
+                 strcmp(message, "debug=macro") == 0)
         {
             if (seen_macro_debug)
             {
@@ -177,8 +184,9 @@ static bool check_records(FILE* file)
             unsigned int worker = 0U;
             unsigned int id = 0U;
             int message_end = 0;
-            if (sscanf(message, "worker=%u id=%u%n", &worker, &id, &message_end) != 2 || message[message_end] != '\0' ||
-                    worker >= WORKER_COUNT || id >= RECORDS_PER_WORKER || seen[worker][id])
+            if (sscanf(message, "worker=%u id=%u%n", &worker, &id, &message_end) != 2 ||
+                    message[message_end] != '\0' || worker >= WORKER_COUNT ||
+                    id >= RECORDS_PER_WORKER || seen[worker][id])
             {
                 return false;
             }
@@ -196,9 +204,11 @@ static bool check_records(FILE* file)
 #else
     const bool expected_macro_debug = false;
 #endif
-    return !ferror(file) && seen_error && seen_warn && seen_info && seen_other && seen_direct_debug &&
-           seen_macro_debug == expected_macro_debug && worker_records == WORKER_COUNT * RECORDS_PER_WORKER &&
-           total_records == WORKER_COUNT * RECORDS_PER_WORKER + 5U + (unsigned int)expected_macro_debug;
+    return !ferror(file) && seen_error && seen_warn && seen_info && seen_other &&
+           seen_direct_debug && seen_macro_debug == expected_macro_debug &&
+           worker_records == WORKER_COUNT * RECORDS_PER_WORKER &&
+           total_records ==
+                   WORKER_COUNT * RECORDS_PER_WORKER + 5U + (unsigned int)expected_macro_debug;
 }
 #endif
 
@@ -251,8 +261,10 @@ int main(void)
     const bool restored = end_capture(&capture);
 #ifdef CAMSTREAM_TEST_CLOCK_FAILURE
     char line[128] = {0};
-    const bool records_valid = fgets(line, sizeof(line), capture.file) != NULL &&
-                               strcmp(line, "camstream-test WARN: mono_ms=unavailable clock=failure\n") == 0 && fgetc(capture.file) == EOF;
+    const bool records_valid =
+            fgets(line, sizeof(line), capture.file) != NULL &&
+            strcmp(line, "camstream-test WARN: mono_ms=unavailable clock=failure\n") == 0 &&
+            fgetc(capture.file) == EOF;
 #else
     const bool records_valid = created == WORKER_COUNT && check_records(capture.file);
 #endif

@@ -1,13 +1,12 @@
 #ifndef CAMSTREAM_SERVICE_CAMERA_SERVICE_H
 #define CAMSTREAM_SERVICE_CAMERA_SERVICE_H
 
+#include "media_controller.h"
 #include <camstream/camera/camera_hal.h>
-#include <camstream/controller/gstreamer_controller.h>
 
+#include <chrono>
 #include <cstdint>
-#ifdef CAMSTREAM_CONTROL_TESTING
 #include <functional>
-#endif
 #include <mutex>
 #include <optional>
 #include <string>
@@ -53,6 +52,8 @@ struct CameraServiceStatus
     bool last_operation_success;
     camstream_camera_status_t last_operation_status;
     std::string detail;
+    std::optional<MediaProcessingConfig> media;
+    std::optional<MediaVideoMode> effective_output;
 };
 
 /** @brief Result of one serialized service operation.
@@ -106,11 +107,13 @@ class CameraService final
      * @param[in] requested Desired mode and source; copied for the attempt and retained in the
      *            service snapshot even if backend setup later fails.
      * @param[in] expected_generation Optional optimistic concurrency precondition.
+     * @param[in] processing Per-session options, validated against the confirmed active mode.
      * @return Success with committed snapshot, or a failure with HAL-compatible status and detail.
      */
     CameraServiceResult configure(const std::string& backend_path, const std::string& plugin_path,
             const camstream_camera_stream_config_v1& requested,
-            std::optional<std::uint64_t> expected_generation = std::nullopt);
+            std::optional<std::uint64_t> expected_generation = std::nullopt,
+            const MediaProcessingConfig& processing = {});
 
     /** @brief Starts HAL before the source pipeline.
      * @param[in] expected_generation Optional generation precondition; requires Configured state.
@@ -141,20 +144,40 @@ class CameraService final
      * @return Current session snapshot, including the most recent operation outcome.
      */
     CameraServiceStatus status();
+
+    /** @brief Capture one owned JPEG from the specified Streaming generation.
+     * Serializes with Status and Stop for up to the shorter of 1 second and the caller deadline
+     * after admission. The cancellation predicate must not call back into CameraService.
+     */
+    SnapshotResult snapshot(std::uint64_t expected_generation,
+            std::chrono::steady_clock::time_point deadline,
+            const std::function<bool()>& cancelled = {});
 #ifdef CAMSTREAM_CONTROL_TESTING
     void set_before_configure_hook(std::function<void()> hook);
+    /** Observe the capture request without waiting for the operation mutex held by Snapshot. */
+    bool snapshot_pending_for_test()
+    {
+        return m_controller.snapshot_pending_for_test();
+    }
+    /** Obtain a referenced pad to install a fault probe before sending a snapshot request. */
+    GstPad* snapshot_encoder_pad_for_test()
+    {
+        std::lock_guard<std::mutex> lock(m_operationMutex);
+        return m_controller.snapshot_encoder_pad_for_test();
+    }
 #endif
 #ifdef CAMSTREAM_CONTROLLER_TESTING
     /** Test-only observation; does not enter the serialized control-call mutex. */
     bool quiescence_started_for_test() const noexcept
     {
-        return controller_.quiescence_started_for_test();
+        return m_controller.quiescence_started_for_test();
     }
 #endif
 
   private:
     CameraServiceResult configure_locked(const std::string& backend_path,
-            const std::string& plugin_path, const camstream_camera_stream_config_v1& requested);
+            const std::string& plugin_path, const camstream_camera_stream_config_v1& requested,
+            const MediaProcessingConfig& processing);
     CameraServiceResult start_locked();
     CameraServiceResult stop_locked();
     CameraServiceResult hal_failure(const char* operation, camstream_camera_status_t code) const;
@@ -162,25 +185,28 @@ class CameraService final
             CameraServiceState previous_state, CameraServiceResult result);
     CameraServiceResult check_generation_locked(
             std::optional<std::uint64_t> expected_generation) const;
+    CameraServiceStatus status_locked() const;
+    void observe_pipeline_fault_locked();
 
-    std::mutex operation_mutex_;
-    GStreamerController controller_;
-    camstream_camera* camera_ = nullptr;
-    bool module_loaded_ = false;
-    bool opened_ = false;
-    bool started_ = false;
-    CameraServiceState state_ = CameraServiceState::Idle;
-    std::uint64_t generation_ = 0U;
-    CameraServiceOperation last_operation_ = CameraServiceOperation::None;
-    bool last_operation_success_ = true;
-    camstream_camera_status_t last_operation_status_ = CAMSTREAM_CAMERA_STATUS_OK;
-    camstream_camera_stream_config_v1 requested_{};
-    camstream_camera_stream_config_v1 active_{};
-    std::string backend_path_;
-    std::string plugin_path_;
-    std::string last_error_;
+    std::mutex m_operationMutex;
+    MediaController m_controller;
+    camstream_camera* m_camera = nullptr;
+    bool m_moduleLoaded = false;
+    bool m_opened = false;
+    bool m_started = false;
+    CameraServiceState m_state = CameraServiceState::Idle;
+    std::uint64_t m_generation = 0U;
+    CameraServiceOperation m_lastOperation = CameraServiceOperation::None;
+    bool m_lastOperationSuccess = true;
+    camstream_camera_status_t m_lastOperationStatus = CAMSTREAM_CAMERA_STATUS_OK;
+    camstream_camera_stream_config_v1 m_requested{};
+    camstream_camera_stream_config_v1 m_active{};
+    std::optional<MediaProcessingConfig> m_processing;
+    std::string m_backendPath;
+    std::string m_pluginPath;
+    std::string m_lastError;
 #ifdef CAMSTREAM_CONTROL_TESTING
-    std::function<void()> before_configure_hook_;
+    std::function<void()> m_beforeConfigureHook;
 #endif
 };
 

@@ -90,7 +90,9 @@ sequenceDiagram
     R->>M: final dlclose only when no instances or reservations
 ```
 
-The participants are logical roles within one process; the constructor and callbacks are code in the same shared module. The ELF constructor only fills the HAL-owned SPI operation table during `dlopen`; Core later calls `camera_create` and `camera_destroy` through that table. Runtime holds its registry mutex for reservation/accounting transitions, not across `dlopen` or backend callbacks. CameraService owns the HAL instance and module **client** reference from Configure until cleanup. A create reservation protects callback code while a backend instance is being created; a partially created instance is destroyed before that reservation is canceled. The final unload is refused while an instance or reservation remains. A nonfinal client-reference release may succeed while an instance lives. Backend callbacks must not outlive the module that contains them. The backend `destroy` callback returns `void` and performs best-effort cleanup, including partial initialization; it is not a status-returning retry API.
+The participants are logical roles within one process. During `dlopen`, the ELF constructor fills the HAL-owned SPI operation table. Core later calls `camera_create` and `camera_destroy` through that table. Runtime uses its registry mutex for reservation and accounting transitions and releases it before invoking loaders or backend callbacks. CameraService owns the HAL instance and module client reference from Configure through cleanup. The source borrows the HAL instance only during pipeline use.
+
+A create reservation keeps the callback code loaded until create completes and protects destruction of any partial instance before cancellation. A nonfinal client-reference release decrements the count and can succeed with a live camera. Only release of the final client reference can invoke `dlclose`, and Runtime refuses that release while an instance or reservation remains. The backend `destroy` callback returns `void` and attempts final cleanup, including after partial initialization.
 
 ## Configuration and frame ownership
 
@@ -106,7 +108,7 @@ flowchart LR
     U -.->|"release fails"| F["Pending cleanup; no normal publication"]
 ```
 
-The backend owns the FD, mappings and queue state. A dequeued frame exposes a temporary read-only plane view. Core assigns a separate public token that cannot be released from another camera, even if the backends happen to reuse the same private number. On successful HAL release, backend `VIDIOC_QBUF` returns the slot and Core removes the public mapping. The source must stop reading the plane then. If `QBUF` fails, the token remains outstanding for a serialized cleanup attempt; silently dropping or reusing it would lose ownership. Token zero is never published, and process-wide public tokens are not recycled after exhaustion.
+The backend owns the FD, mappings and queue state. A dequeued frame exposes a temporary read-only plane view. Core maps the backend-private token to a public token that can be released only on the owning camera. `camstreamsrc` copies the active rows while the view is valid. On successful HAL release, backend `VIDIOC_QBUF` returns the slot to the driver and Core removes the public mapping. Only then can the source publish the independent copy. If `QBUF` fails, the token remains outstanding for a serialized cleanup attempt and the source publishes no normal buffer. Token zero is never published, and process-wide public tokens are never recycled after exhaustion.
 
 This small excerpt from [`camera_core_release_frame()`](../libs/camera-hal/src/camera_core.c) shows why the mapping remains after a backend release failure:
 

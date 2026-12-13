@@ -1,5 +1,7 @@
 #include "camera_control.grpc.pb.h"
 
+#include <camstream/media/media_types.h>
+
 #include <grpcpp/grpcpp.h>
 
 #include <cerrno>
@@ -21,7 +23,10 @@ void usage(const char* program)
 {
     std::fprintf(stderr,
             "usage: %s [--server HOST:PORT] [--camera camera0] "
-            "list|status|capabilities|configure WIDTH HEIGHT FPS_NUM FPS_DEN|start|stop\n",
+            "list|status|capabilities|start|stop\n"
+            "       configure WIDTH HEIGHT FPS_NUM FPS_DEN [--scale WIDTH HEIGHT] "
+            "[--enable-capture|--disable-capture]\n"
+            "       capture --output NEW_FILE.jpg\n",
             program);
 }
 
@@ -69,6 +74,26 @@ void print_status(const CameraStatus& status)
         print_mode(status.active());
         std::putchar('\n');
     }
+    if (status.has_media() && status.media().has_committed())
+    {
+        const auto& media = status.media();
+        std::printf("media: capture=%s ", media.committed().capture_enabled() ? "on" : "off");
+        if (media.committed().has_scale())
+        {
+            std::printf("scale=%ux%u\n", media.committed().scale().width(),
+                    media.committed().scale().height());
+        }
+        else
+        {
+            std::puts("scale=bypass");
+        }
+        if (media.has_effective_output())
+        {
+            std::printf("effective_output: ");
+            print_mode(media.effective_output());
+            std::putchar('\n');
+        }
+    }
     if (status.has_last_operation())
     {
         const auto& last = status.last_operation();
@@ -96,6 +121,97 @@ bool print_rpc_error(const grpc::Status& status)
     std::fprintf(stderr,
             "gRPC status=%d detail=%s; query status before retrying a mutating command\n",
             static_cast<int>(status.error_code()), status.error_message().c_str());
+    return true;
+}
+
+bool parse_processing(int argc, char* argv[], int index, MediaProcessing& processing)
+{
+    bool capture_seen = false;
+    while (index < argc)
+    {
+        const std::string option = argv[index++];
+        if (option == "--scale" && !processing.has_scale() && argc - index >= 2)
+        {
+            std::uint32_t width = 0;
+            std::uint32_t height = 0;
+            if (!parse_positive(argv[index], width) || !parse_positive(argv[index + 1], height))
+            {
+                return false;
+            }
+            processing.mutable_scale()->set_width(width);
+            processing.mutable_scale()->set_height(height);
+            index += 2;
+        }
+        else if (!capture_seen && (option == "--enable-capture" || option == "--disable-capture"))
+        {
+            capture_seen = true;
+            processing.set_capture_enabled(option == "--enable-capture");
+        }
+        else
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool confirms_processing(const CameraStatus& reply, const MediaProcessing& wanted)
+{
+    if (!reply.has_media() || !reply.media().has_committed())
+    {
+        return false;
+    }
+    const auto& committed = reply.media().committed();
+    if (committed.capture_enabled() != wanted.capture_enabled())
+    {
+        return false;
+    }
+    if (!wanted.has_scale())
+    {
+        return !committed.has_scale();
+    }
+    if (committed.has_scale())
+    {
+        return committed.scale().width() == wanted.scale().width() &&
+               committed.scale().height() == wanted.scale().height();
+    }
+    // An equal-size request is normalized to bypass after active mode negotiation.
+    return reply.has_active() && reply.active().width() == wanted.scale().width() &&
+           reply.active().height() == wanted.scale().height();
+}
+
+bool save_snapshot(const SnapshotReply& reply, const CameraStatus& before, const char* path)
+{
+    const auto& jpeg = reply.jpeg();
+    if (!before.has_active() || reply.generation() != before.generation() ||
+            reply.width() != before.active().width() ||
+            reply.height() != before.active().height() || reply.width() == 0U ||
+            reply.width() > 1920U || reply.height() == 0U || reply.height() > 1080U ||
+            jpeg.size() < 4U || jpeg.size() > camstream::MAX_SNAPSHOT_BYTES ||
+            reply.ByteSizeLong() > camstream::MAX_SNAPSHOT_MESSAGE_BYTES ||
+            jpeg.compare(0U, 2U, "\xff\xd8", 2U) != 0 ||
+            jpeg.compare(jpeg.size() - 2U, 2U, "\xff\xd9", 2U) != 0)
+    {
+        std::fputs("invalid snapshot metadata or JPEG payload\n", stderr);
+        return false;
+    }
+
+    // Exclusive creation preserves an existing file even if capture is repeated.
+    std::FILE* file = std::fopen(path, "wbx");
+    if (file == nullptr)
+    {
+        std::perror("open new snapshot file");
+        return false;
+    }
+    const bool written = std::fwrite(jpeg.data(), 1U, jpeg.size(), file) == jpeg.size();
+    const bool closed = std::fclose(file) == 0;
+    if (!written || !closed)
+    {
+        std::fputs("snapshot file write failed; output may be incomplete\n", stderr);
+        return false;
+    }
+    std::printf("snapshot=%ux%u bytes=%zu generation=%llu\n", reply.width(), reply.height(),
+            jpeg.size(), static_cast<unsigned long long>(reply.generation()));
     return true;
 }
 
@@ -131,7 +247,13 @@ int main(int argc, char* argv[])
     }
 
     const std::string command = argv[index++];
-    auto channel = grpc::CreateChannel(server_address, grpc::InsecureChannelCredentials());
+    grpc::ChannelArguments channel_options;
+    if (command == "capture")
+    {
+        channel_options.SetMaxReceiveMessageSize(camstream::MAX_SNAPSHOT_MESSAGE_BYTES);
+    }
+    auto channel = grpc::CreateCustomChannel(
+            server_address, grpc::InsecureChannelCredentials(), channel_options);
     std::unique_ptr<CameraControl::Stub> stub = CameraControl::NewStub(channel);
     CameraRequest selector;
     selector.set_camera_id(camera_id);
@@ -187,7 +309,7 @@ int main(int argc, char* argv[])
         return 0;
     }
 
-    if (command != "configure" && command != "start" && command != "stop")
+    if (command != "configure" && command != "start" && command != "stop" && command != "capture")
     {
         usage(argv[0]);
         return 2;
@@ -196,16 +318,31 @@ int main(int argc, char* argv[])
     std::uint32_t height = 0U;
     std::uint32_t fps_numerator = 0U;
     std::uint32_t fps_denominator = 0U;
+    MediaProcessing processing;
+    bool uses_processing_options = false;
+    const char* output_path = nullptr;
     if (command == "configure")
     {
-        if (argc - index != 4 || !parse_positive(argv[index], width) ||
+        if (argc - index < 4 || !parse_positive(argv[index], width) ||
                 !parse_positive(argv[index + 1], height) ||
                 !parse_positive(argv[index + 2], fps_numerator) ||
-                !parse_positive(argv[index + 3], fps_denominator))
+                !parse_positive(argv[index + 3], fps_denominator) ||
+                !parse_processing(argc, argv, index + 4, processing))
         {
             usage(argv[0]);
             return 2;
         }
+        uses_processing_options = argc - index > 4;
+    }
+    else if (command == "capture")
+    {
+        if (argc - index != 2 || std::strcmp(argv[index], "--output") != 0 ||
+                argv[index + 1][0] == '\0')
+        {
+            usage(argv[0]);
+            return 2;
+        }
+        output_path = argv[index + 1];
     }
     else if (index != argc)
     {
@@ -226,6 +363,26 @@ int main(int argc, char* argv[])
     grpc::ClientContext command_context;
     set_deadline(command_context);
     grpc::Status result;
+    if (command == "capture")
+    {
+        if (before.has_media() &&
+                (!before.media().has_committed() || !before.media().committed().capture_enabled()))
+        {
+            std::fputs("capture is disabled for this session\n", stderr);
+            return 1;
+        }
+        CaptureSnapshotRequest request;
+        request.set_camera_id(camera_id);
+        request.set_expected_generation(before.generation());
+        SnapshotReply snapshot;
+        result = stub->CaptureSnapshot(&command_context, request, &snapshot);
+        if (result.error_code() == grpc::StatusCode::UNIMPLEMENTED)
+        {
+            std::fputs("server does not support CaptureSnapshot\n", stderr);
+            return 1;
+        }
+        return !print_rpc_error(result) && save_snapshot(snapshot, before, output_path) ? 0 : 1;
+    }
     if (command == "configure")
     {
         ConfigureCameraRequest request;
@@ -237,6 +394,10 @@ int main(int argc, char* argv[])
         mode->set_pixel_format(PIXEL_FORMAT_YUYV);
         mode->mutable_frame_rate()->set_numerator(fps_numerator);
         mode->mutable_frame_rate()->set_denominator(fps_denominator);
+        if (uses_processing_options)
+        {
+            *request.mutable_media() = processing;
+        }
         result = stub->ConfigureCamera(&command_context, request, &reply);
     }
     else
@@ -249,6 +410,11 @@ int main(int argc, char* argv[])
     }
     if (print_rpc_error(result))
     {
+        return 1;
+    }
+    if (uses_processing_options && !confirms_processing(reply, processing))
+    {
+        std::fputs("server did not confirm media options; query status before Start\n", stderr);
         return 1;
     }
     print_status(reply);

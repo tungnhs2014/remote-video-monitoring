@@ -9,15 +9,17 @@ The [illustrative 30 FPS C270 request](architecture.md#purpose-and-example) is n
 | Gate | Owner command or observation | Acceptance evidence | Limit |
 |---|---|---|---|
 | Host compile | `cmake -S . -B .local-artifacts/host -DCAMSTREAM_ENABLE_GRPC=ON -DBUILD_TESTING=ON` then `cmake --build .local-artifacts/host --parallel` | Compiler/configuration identity, successful build, warning policy | No ARM or physical camera proof |
-| Host regressions | `ctest --test-dir .local-artifacts/host --output-on-failure` | Full named test list and pass/fail totals for this revision | Fake I/O/simulation is not a board run |
+| Host regressions | `(cd .local-artifacts/host && ctest --output-on-failure)` | Full named test list and pass/fail totals for this revision | Fake I/O/simulation is not a board run |
 | Plugin discovery | `GST_PLUGIN_PATH="$PWD/.local-artifacts/host/plugins/camstreamsrc" gst-inspect-1.0 camstreamsrc` | Factory and caps discoverable | No frame delivered |
 | Sanitizers | Separate instrumented host build and targeted CTest, with exact compiler/options recorded | Individual AddressSanitizer (ASan) and UndefinedBehaviorSanitizer (UBSan) outcomes | R5-F-SAN-01 remains open; disabled LeakSanitizer cannot establish leak freedom |
 | ARM build and ABI | Board-specific Buildroot full build; `file`, `readelf -A`, `readelf -d`, runtime inventory | Correct ARM hard-float executable, target dependency closure, HAL/SPI layout/symbol comparison where affected | Compile/link is not target execution |
 | Firmware integrity | Effective `.config`, image hash, partition inspection | Reproducible input/output identity and expected runtime files | `target/` is not booted rootfs |
 | Board local | Boot identity, `v4l2-ctl`, plugin factories, Configure/Start/Stop in local mode | Driver-confirmed active mode, local frames, clean resource transitions and logs | Not remote decoded video |
-| End-to-end | Trusted-lab gRPC client plus single Ubuntu RTP/JPEG receiver | Two cycles, decoded count/caps/PTS/duration per cycle, status and board USB logs | Short runs do not prove sustained stability |
+| End-to-end | Trusted-lab gRPC client plus single Ubuntu RTP/JPEG receiver | Two cycles with decoded count, caps, measured interval and PTS per cycle, status and board USB logs. Record buffer duration separately when observed. | Short runs do not prove sustained stability |
 
-The exact first-run and firmware commands are in [getting started](getting-started.md). With `BUILD_TESTING=ON`, `CAMSTREAM_ENABLE_GRPC=ON` and the default `CAMSTREAM_M1_GSTREAMER_SMOKE=ON`, current CMake registers these **19 default CTest entries**:
+The exact first-run and firmware commands are in [getting started](getting-started.md). With
+`BUILD_TESTING=ON`, `CAMSTREAM_ENABLE_GRPC=ON` and the default `CAMSTREAM_M1_GSTREAMER_SMOKE=ON`,
+CMake registers **28 default CTest entries**:
 
 | Source area | CTest entries |
 |---|---|
@@ -28,21 +30,45 @@ The exact first-run and firmware commands are in [getting started](getting-start
 | `tests/camera-hal/` | `camera-hal-fault-regressions`, `camera-hal-runtime-regressions`, `camera-hal-dlclose-fault`, `camera-hal-reentrant-loader`, `camera-v4l2-enumeration-regressions`, `camera-v4l2-configuration-regressions`, `camera-v4l2-streaming-regressions` |
 | `tests/camera-service/` | `camera-service-regressions`, `camera-service-diagnostic-simulated` |
 | `tests/network/` | `network-pipeline-regressions`, `network-missing-encoder` |
+| `tests/media/` | `media-scaler-regressions`, `media-scaler-negotiation-timeout`, `media-scaler-missing-factory`, `media-capture-pipeline-regressions`, `media-capture-missing-factory`, `media-capture-request-regressions`, `media-grpc-loopback`, `media-grpc-snapshot-admission`, `media-grpc-snapshot-deadlines` |
 
 `CAMSTREAM_M4_SESSION_SMOKE=ON` additionally registers `camstream-session-diagnostic-simulated`. The `camstream-camera-v4l2-device-smoke` executable is a manual device utility; the network test's `--receive` mode is a manual Ubuntu decoded-frame receiver, not a CTest entry. The historical CMake option names `CAMSTREAM_M1_GSTREAMER_SMOKE` and `CAMSTREAM_M4_SESSION_SMOKE` remain supported for Buildroot compatibility. The Buildroot package sets `BUILD_TESTING=OFF`, disables those options and installs only the `Runtime` component. Run `git diff --check` and changed-line formatting checks for source patches; these are checks, not runtime evidence.
 
-For ABI changes, compile standalone public-header consumers in C11 and C++17, compare `sizeof`, alignment, every member offset, constants, exported HAL symbol names/types and ELF dependencies against an approved baseline. Backend SPI v2 binding has exact-size negotiation; public HAL v1 structures retain their documented size rules. A documentation-only change does not itself alter ABI, but this remains a release gate for future source changes.
+For ABI changes, compile standalone public-header consumers in C11 and C++17, compare `sizeof`, alignment, every member offset, constants, exported HAL symbol names/types and ELF dependencies against an approved baseline. Backend SPI v2 binding has exact-size negotiation; public HAL v1 structures retain their documented size rules. For Media's internal C++ interface, compile its actual CameraService, gRPC and network test consumers through CMake. Verify the Runtime install still excludes internal headers and test artifacts. This checks source-tree integration separately from the HAL ABI.
 
-## Current evidence boundary
+## R9-C source candidate evidence
+
+The accepted R9-C source candidate, tree `321b15c56946969170bde495a02fdd55ea15ee8d`, passed
+28/28 default host tests and 1/1 optional session diagnostic. The loopback receiver decoded
+32×24 RTP/JPEG before and after the client received
+and decoded a 64×48 JPEG. Local capture and unscaled network capture passed separately.
+The two snapshot RPC tests cover competing clients, deadlines, cancellation and pending
+encoder and pipeline faults. Each of four race-sensitive tests passed five consecutive runs.
+These scenarios use the simulator's 64×48 mode and provide no hardware performance data.
+
+Combined ASan/UBSan passed 25/25 tests outside the gRPC integration group, including the optional
+diagnostic. The four gRPC tests failed in the existing client-context failure family. The accepted R9-B
+candidate and a standalone gRPC loopback exhibited the same failure family in the same host
+environment. UBSan-only passed all four gRPC tests. LeakSanitizer was disabled and
+`R5-F-SAN-01` remains open.
+
+Isolated BBB and Raspberry Pi 3 B+ ARM application builds passed with the pinned toolchains.
+Both Runtime installs contained the server, HAL, V4L2 backend and camstreamsrc plugin.
+HAL and SPI probes matched all 78 R7 values in C11 and C++17 on host and both ARM
+toolchains, and all 19 HAL exports matched. The isolated app plugin builds and saved
+configuration checks establish package inputs. The R9-C application builds did not regenerate
+firmware. Final-image plugin alias and factory checks and physical-board runs remain deferred.
+
+## Historical verification
 
 The approved baseline reports successful host regression and separate Buildroot firmware builds for BBB and Raspberry Pi 3 Model B+ ARM32. These are prior recorded results, not current-revision board runtime acceptance. BBB and Pi hardware verification is deferred. In particular, deferred R5/M8 hardware gates must confirm actual boot, runtime packaging, plugin alias, camera operation and receiver playback on the corresponding boards. BBB genimage configuration confirmation remains a pre-flash step. An ARM image hash and ELF inspection cannot close those gates.
 
-The reviewed R7-F predecessor is HEAD `f964c2316d4a0a1a981802597d48213b6f162bd6` plus the
-**unstaged** R7-B/C/D/E changes and 20 new test files. The current working candidate also contains
-the source corrections described below. HEAD alone does not identify either candidate; use its
-corresponding patch and file manifest. No current-revision board run has occurred.
+The tested R7-F predecessor was based on HEAD `f964c2316d4a0a1a981802597d48213b6f162bd6` plus the
+**unstaged** R7-B/C/D/E changes and 20 new test files. The later engineering-quality candidate
+also contained the source corrections described below. The archived patches and manifests identify
+the tested working trees. No current-revision board run has occurred.
 
-| Current checkpoint evidence | Recorded result | Boundary |
+| Historical checkpoint evidence | Recorded result | Boundary |
 |---|---|---|
 | R7-A | Read-only source and standards audit; findings informed R7-B/C/D/E | Static review, not an executed test |
 | R7-B final readability candidate on the stated HEAD | Host `-Werror` build and 19/19 CTest PASS; 26 handwritten production files checked with clang-format 14; host/ARM HAL ABI and ARM cross-build checks reported PASS | Checkpoint candidate only; no board execution or current documentation validation |
@@ -65,7 +91,7 @@ The R7-F documentation check found 131 valid relative links/anchors, 30 shell bl
 
 ### Engineering correctness source corrections
 
-The current local candidate corrects BBB Wi-Fi PID ownership (B-01), RVM init PID removal status
+The R7 engineering-correctness candidate corrected BBB Wi-Fi PID ownership (B-01), RVM init PID removal status
 (B-02), the GStreamer session test's failed-assertion cleanup (G-04), and Pi Wi-Fi cleanup reporting
 (M8-BC-06). These are source and host-fixture results, **not** board acceptance. Phase 1 results
 were recorded externally, but its original fixture runner and review artifacts are no longer at
@@ -81,10 +107,13 @@ new isolated fixture results; it does not claim byte-for-byte recovery of the or
 
 ### Engineering quality closure final candidate
 
-The final local candidate is HEAD `f964c2316d4a0a1a981802597d48213b6f162bd6` plus the
+The tested engineering-quality candidate used HEAD `f964c2316d4a0a1a981802597d48213b6f162bd6` plus the
 unstaged R7, engineering-correctness, documentation and three final contract-comment changes. Its
-external public-file inventory and cumulative patch identify the exact source; HEAD alone does not.
-Phase 3 used fresh, isolated host and board-toolchain application builds, not a firmware rebuild.
+external public-file inventory and cumulative patch identify the exact source tested. The candidate was
+subsequently committed as `39f7d60fcfe1a14687447af7dd3a0a1235665c0d` after
+verifying that the commit tree matched the reviewed archive. The tests ran on the working-tree
+candidate before that commit. Phase 3 used fresh, isolated host and board-toolchain application builds,
+with no firmware rebuild.
 
 | Phase 3 local check | Result | Boundary |
 |---|---|---|
@@ -113,7 +142,7 @@ The available BBB R5-F3 `sdcard.img` is **285,213,184 bytes**, but its DOS parti
 
 ## Open risks and release decisions
 
-- **R5-F-SAN-01:** the host gRPC integration failure reproduces on both baseline and R5 under combined ASan/UBSan and ASan-only; UBSan-only passes. A minimal gRPC reproducer fails without RVM code. Root cause remains unresolved; LeakSanitizer was disabled. The owner accepted progression only, not sanitizer PASS, upstream attribution, leak freedom or final production risk. Reassess with target evidence and an explicit residual-risk decision before final production acceptance.
+- **R5-F-SAN-01:** the host gRPC integration failure reproduces on accepted baselines and the final multimedia candidate. The first diagnostic is an invalid bool load in `ClientContext::initial_metadata_flags()`, followed by an ASan allocation failure or a later crash in client-context cleanup. An independent loopback reproduces the initial failure without RVM source. Root cause remains unresolved. Scoped progression was accepted previously. Final acceptance still requires an explicit residual-risk decision.
 - **M8-BC-06:** the current Pi Wi-Fi source now checks stale/final PID-file removal and required startup preparation. Isolated host failure fixtures pass; Raspberry Pi runtime behavior remains **NOT VERIFIED**.
 - **Diagnostic precedence:** error and cleanup diagnostics have an unresolved precedence policy; do not infer a new result contract or claim this behavior corrected by documentation changes.
 - **Board acceptance:** BBB genimage preflight, real camera capability/active mode, repeated Stop/Restart, USB/reset logs, Pi network provisioning and both boards' decoded Ubuntu video remain owner-run.
@@ -121,4 +150,4 @@ The available BBB R5-F3 `sdcard.img` is **285,213,184 bytes**, but its DOS parti
 
 ## How to record a hardware result
 
-For each board, record: `git rev-parse HEAD` and `git status --short` on the build host; Buildroot commit and `.config`; image SHA-256; booted `hostname`, `/proc/cmdline`, mounted root and runtime file inventory; chosen capture node; requested and driver-confirmed active caps; gRPC generation/state before and after two Configure → Start → observe → Status → Stop → Status cycles; sender logs and `dmesg`; Ubuntu receiver caps, decoded count, time interval, first/last PTS and duration. Distinguish a local source frame count, encoded JPEG count, UDP receipt and decoded frame count. Record failures and cleanup status instead of converting a partial run into PASS.
+For each board, record the build-host Git HEAD and status, Buildroot commit and `.config`, image SHA-256, booted hostname, command line and mounted root, runtime file and factory inventory, and chosen capture node. Retain requested and driver-confirmed active caps, generation and state across two complete Configure → Start → observe → Status → Stop → Status cycles, sender logs and `dmesg`. Record Ubuntu receiver caps, decoded count and actual measurement interval for each cycle. Record first/last PTS and any separately observed buffer duration as metadata. Keep Local fakesink handoffs, pre-RTP JPEG count, UDP receipt and decoded frame count separate. Preserve incomplete and failed observations with their cleanup status.

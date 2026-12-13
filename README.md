@@ -8,8 +8,8 @@ Remote Video Monitoring (RVM) runs one USB camera session on a BeagleBone Black 
 
 - One Camera HAL capture owner, with a V4L2 production backend and a simulated test backend.
 - CameraService owns the camera session; GStreamer `camstreamsrc` copies frames before release, and Stop coordinates resource cleanup.
-- Local `fakesink` and network `queue ! jpegenc ! rtpjpegpay ! udpsink` modes.
-- gRPC discovery, capabilities, Configure, Start, Stop and Status with process-local generation checks.
+- Local `fakesink` and network RTP/JPEG streaming, with optional network downscaling.
+- gRPC discovery, configuration, stream control and status with process-local generation checks. Optional Capture returns one original-size JPEG from the running session.
 - Host regression tests and board-specific firmware inputs.
 
 The server defaults to loopback-only plaintext gRPC and local media. Remote plaintext operation is an explicit trusted-lab choice; authentication and TLS are not implemented.
@@ -17,15 +17,20 @@ The server defaults to loopback-only plaintext gRPC and local media. Remote plai
 ## System context
 
 ```mermaid
-flowchart LR
-    C["Ubuntu gRPC client"] <-->|"TCP: control RPCs"| S["Board gRPC server / CameraService"]
-    U["UVC camera"] -->|"USB frames"| K["Board Linux uvcvideo / V4L2"]
-    K -->|"capture data"| M["Board HAL → camstreamsrc → GStreamer sender"]
-    S -->|"configure / start / stop"| M
-    M -->|"UDP: RTP/JPEG media in network mode"| R["Ubuntu video receiver"]
+flowchart TB
+    C["Ubuntu gRPC client"] <-->|"TCP"| S["Board gRPC server / CameraService"]
+    K["USB camera / Linux UVC"] --> H["V4L2 backend / HAL"]
+    S -->|"owns HAL session"| H
+    S -->|"lifecycle calls"| M["MediaController"]
+    M -->|"owns"| G
+    H -->|"borrowed frame"| P
+    subgraph G["GStreamer pipeline"]
+        P["camstreamsrc"] --> U["Network output ending at udpsink"]
+    end
+    U -->|"RTP/JPEG over UDP"| R["Ubuntu receiver"]
 ```
 
-CameraService owns the HAL instance and backend module client reference; the source borrows it. `camstreamsrc` copies valid frame rows into a GStreamer-owned buffer, then releases the HAL token before publishing. GStreamerController owns pipeline state and its bus. The [architecture guide](docs/architecture.md) follows a frame and a control request through these boundaries. No video bytes travel in gRPC.
+CameraService owns the HAL camera and backend module client reference. `camstreamsrc` borrows the camera, copies valid frame rows into a GStreamer-owned buffer and publishes only after successful HAL token release. The diagram shows the network output. See the [architecture guide](docs/architecture.md) and [snapshot commands](docs/getting-started.md#scale-video-and-save-a-snapshot).
 
 ## Platforms
 
@@ -44,7 +49,7 @@ On Ubuntu with the [listed host dependencies](docs/getting-started.md#prepare-ub
 ```sh
 cmake -S . -B .local-artifacts/host -DCAMSTREAM_ENABLE_GRPC=ON -DBUILD_TESTING=ON &&
   cmake --build .local-artifacts/host --parallel &&
-  ctest --test-dir .local-artifacts/host --output-on-failure
+  (cd .local-artifacts/host && ctest --output-on-failure)
 ```
 
 These commands are for the owner to run. A host PASS does not establish board capture or decoded Ubuntu playback. For firmware, verified image geometry, private network setup and two control cycles, follow [getting started](docs/getting-started.md).
@@ -53,7 +58,7 @@ These commands are for the owner to run. A host PASS does not establish board ca
 
 | Path | Purpose |
 |---|---|
-| [`libs/`](libs/) | Camera HAL, Common Logger and GStreamer controller |
+| [`libs/`](libs/) | Camera HAL, Common Logger and Media Subsystem |
 | [`backends/`](backends/) | V4L2 and simulated camera backends |
 | [`plugins/camstreamsrc/`](plugins/camstreamsrc/) | GStreamer source plugin |
 | [`apps/`](apps/) | CameraService and gRPC server/client |

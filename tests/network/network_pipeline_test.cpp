@@ -1,5 +1,8 @@
-#include <camstream/controller/gstreamer_controller.h>
 #include <camstream/service/camera_service.h>
+
+#include "../media/jpeg_test_decode.h"
+#include "../media/rtp_test_receiver.h"
+#include "media_controller.h"
 
 #include <gst/app/gstappsink.h>
 #include <gst/gst.h>
@@ -17,6 +20,8 @@
 
 namespace
 {
+
+using camstream::test::Receiver;
 
 bool expect(bool condition, const char* step)
 {
@@ -93,181 +98,6 @@ bool wait_for_frames(camstream::CameraService& service, std::uint64_t minimum)
     }
     return false;
 }
-
-struct Receiver
-{
-    GstElement* pipeline = nullptr;
-    GstElement* source = nullptr;
-    GstElement* sink = nullptr;
-    std::uint16_t port = 0U;
-
-    ~Receiver()
-    {
-        close();
-    }
-
-    void close()
-    {
-        if (pipeline != nullptr)
-        {
-            (void)gst_element_set_state(pipeline, GST_STATE_NULL);
-            (void)gst_element_get_state(pipeline, nullptr, nullptr, 2 * GST_SECOND);
-        }
-        if (source != nullptr)
-        {
-            gst_object_unref(source);
-        }
-        if (sink != nullptr)
-        {
-            gst_object_unref(sink);
-        }
-        if (pipeline != nullptr)
-        {
-            gst_object_unref(pipeline);
-        }
-        pipeline = nullptr;
-        source = nullptr;
-        sink = nullptr;
-        port = 0U;
-    }
-
-    bool open(std::uint16_t requested_port = 0U)
-    {
-        close();
-        GError* error = nullptr;
-        pipeline = gst_parse_launch(
-                "udpsrc name=network-in port=0 ! rtpjitterbuffer latency=100 drop-on-latency=true "
-                "! "
-                "rtpjpegdepay ! jpegdec ! appsink name=received sync=false max-buffers=4 drop=true",
-                &error);
-        if (error != nullptr)
-        {
-            std::fprintf(stderr, "receiver construction: %s\n", error->message);
-            g_clear_error(&error);
-            return false;
-        }
-        if (pipeline == nullptr)
-        {
-            return false;
-        }
-        source = gst_bin_get_by_name(GST_BIN(pipeline), "network-in");
-        sink = gst_bin_get_by_name(GST_BIN(pipeline), "received");
-        if (source == nullptr || sink == nullptr)
-        {
-            return false;
-        }
-        GstCaps* caps = gst_caps_from_string("application/"
-                                             "x-rtp,media=(string)video,encoding-name=(string)JPEG,"
-                                             "payload=(int)26,clock-rate=(int)90000");
-        if (caps == nullptr)
-        {
-            return false;
-        }
-        g_object_set(source, "port", static_cast<gint>(requested_port), "reuse", FALSE, "caps",
-                caps, nullptr);
-        gst_caps_unref(caps);
-        if (gst_element_set_state(pipeline, GST_STATE_PAUSED) == GST_STATE_CHANGE_FAILURE)
-        {
-            return false;
-        }
-        (void)gst_element_get_state(pipeline, nullptr, nullptr, 2 * GST_SECOND);
-        gint allocated_port = 0;
-        g_object_get(source, "port", &allocated_port, nullptr);
-        if (allocated_port <= 0 || allocated_port > UINT16_MAX ||
-                gst_element_set_state(pipeline, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
-        {
-            return false;
-        }
-        port = static_cast<std::uint16_t>(allocated_port);
-        return true;
-    }
-
-    bool pull_frames(unsigned minimum)
-    {
-        GstClockTime previous = GST_CLOCK_TIME_NONE;
-        for (unsigned index = 0U; index < minimum; ++index)
-        {
-            GstSample* sample = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 4 * GST_SECOND);
-            if (sample == nullptr)
-            {
-                return false;
-            }
-            GstBuffer* buffer = gst_sample_get_buffer(sample);
-            GstCaps* caps = gst_sample_get_caps(sample);
-            const GstStructure* structure = caps == nullptr || gst_caps_is_empty(caps)
-                                                    ? nullptr
-                                                    : gst_caps_get_structure(caps, 0U);
-            gint width = 0;
-            gint height = 0;
-            const bool valid =
-                    buffer != nullptr && gst_buffer_get_size(buffer) > 0U &&
-                    GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(buffer)) &&
-                    (!GST_CLOCK_TIME_IS_VALID(previous) || GST_BUFFER_PTS(buffer) >= previous) &&
-                    structure != nullptr && gst_structure_has_name(structure, "video/x-raw") &&
-                    gst_structure_get_int(structure, "width", &width) &&
-                    gst_structure_get_int(structure, "height", &height) && width == 64 &&
-                    height == 48;
-            if (buffer != nullptr)
-            {
-                previous = GST_BUFFER_PTS(buffer);
-            }
-            gst_sample_unref(sample);
-            if (!valid)
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    bool measure(unsigned seconds)
-    {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
-        GstClockTime first_pts = GST_CLOCK_TIME_NONE;
-        GstClockTime last_pts = GST_CLOCK_TIME_NONE;
-        unsigned frames = 0U;
-        bool valid = true;
-        gint width = 0;
-        gint height = 0;
-        while (std::chrono::steady_clock::now() < deadline)
-        {
-            GstSample* sample = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 500 * GST_MSECOND);
-            if (sample == nullptr)
-            {
-                continue;
-            }
-            GstBuffer* buffer = gst_sample_get_buffer(sample);
-            GstCaps* caps = gst_sample_get_caps(sample);
-            const GstStructure* structure = caps == nullptr || gst_caps_is_empty(caps)
-                                                    ? nullptr
-                                                    : gst_caps_get_structure(caps, 0U);
-            if (buffer == nullptr || gst_buffer_get_size(buffer) == 0U ||
-                    !GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(buffer)) || structure == nullptr ||
-                    !gst_structure_has_name(structure, "video/x-raw") ||
-                    !gst_structure_get_int(structure, "width", &width) ||
-                    !gst_structure_get_int(structure, "height", &height) ||
-                    (GST_CLOCK_TIME_IS_VALID(last_pts) && GST_BUFFER_PTS(buffer) < last_pts))
-            {
-                valid = false;
-            }
-            else
-            {
-                if (!GST_CLOCK_TIME_IS_VALID(first_pts))
-                {
-                    first_pts = GST_BUFFER_PTS(buffer);
-                }
-                last_pts = GST_BUFFER_PTS(buffer);
-                ++frames;
-            }
-            gst_sample_unref(sample);
-        }
-        std::printf("receiver_decoded_frames=%u interval_s=%u width=%d height=%d first_pts_ns=%llu "
-                    "last_pts_ns=%llu\n",
-                frames, seconds, width, height, static_cast<unsigned long long>(first_pts),
-                static_cast<unsigned long long>(last_pts));
-        return valid && frames > 0U;
-    }
-};
 
 struct HalSession
 {
@@ -366,8 +196,8 @@ bool invalid_settings()
 
 bool active_mode_contract()
 {
-    camstream::GStreamerController local;
-    camstream::GStreamerController network(network_output(50085U));
+    camstream::MediaController local;
+    camstream::MediaController network(network_output(50085U));
     std::string error;
     camstream_camera_stream_config_v1 valid = request();
     valid.width = 640U;
@@ -510,7 +340,7 @@ bool fault_cleanup(const std::string& backend, const std::string& plugin)
     {
         return false;
     }
-    camstream::GStreamerController controller(network_output(50083U));
+    camstream::MediaController controller(network_output(50083U));
     std::string error;
     camstream_camera_stream_config_v1 unsupported = session.active;
     unsupported.width = 66U;
@@ -537,18 +367,193 @@ bool fault_cleanup(const std::string& backend, const std::string& plugin)
     return stopped && session.close();
 }
 
-bool missing_encoder(const std::string& backend, const std::string& plugin)
+void remove_factory(const char* name)
 {
     GstRegistry* registry = gst_registry_get();
-    GstPluginFeature* encoder = gst_registry_lookup_feature(registry, "jpegenc");
-    if (encoder != nullptr)
+    GstPluginFeature* factory = gst_registry_lookup_feature(registry, name);
+    if (factory != nullptr)
     {
-        gst_registry_remove_feature(registry, encoder);
-        gst_object_unref(encoder);
+        gst_registry_remove_feature(registry, factory);
+        gst_object_unref(factory);
     }
+}
+
+bool missing_encoder(const std::string& backend, const std::string& plugin)
+{
+    remove_factory("jpegenc");
     camstream::CameraService service(network_output(50084U));
     return service.configure(backend, plugin, request()).success && !service.start().success &&
            service.status().state == camstream::CameraServiceState::Idle && service.stop().success;
+}
+
+bool optional_branch_rollback(const std::string& backend, const std::string& plugin, bool capture)
+{
+    remove_factory(capture ? "appsink" : "videoscale");
+    camstream::CameraService service(
+            capture ? camstream::MediaOutputConfig{} : network_output(50086U));
+    camstream::MediaProcessingConfig processing;
+    processing.capture_enabled = capture;
+    if (!capture)
+    {
+        processing.scale = camstream::MediaDimensions{32U, 24U};
+    }
+    if (!service.configure(backend, plugin, request(), std::nullopt, processing).success)
+    {
+        return false;
+    }
+    const auto failure = service.start();
+    return !failure.success &&
+           failure.detail.find(capture ? "snapshot branch factory" : "scaler videoscale") !=
+                   std::string::npos &&
+           service.status().state == camstream::CameraServiceState::Idle &&
+           service.configure(backend, plugin, request()).success && service.start().success &&
+           service.stop().success;
+}
+
+bool scaler_timeout(const std::string& backend, const std::string& plugin)
+{
+    camstream::CameraService service(network_output(50087U));
+    auto mode = request();
+    std::strcpy(mode.source_identifier, "scaled-wait-timeout");
+    const camstream::MediaProcessingConfig scaled{camstream::MediaDimensions{32U, 24U}};
+    if (!service.configure(backend, plugin, mode, std::nullopt, scaled).success)
+    {
+        return false;
+    }
+    const auto failed = service.start();
+    const auto status = service.status();
+    return !failed.success &&
+           failed.detail.find("Timed out waiting for the first scaled JPEG") != std::string::npos &&
+           status.state == camstream::CameraServiceState::Idle && !status.media &&
+           !status.effective_output;
+}
+
+bool scaler_regression(const std::string& backend, const std::string& plugin)
+{
+    Receiver receiver;
+    HalSession session;
+    if (!receiver.open() || !session.open(backend))
+    {
+        return false;
+    }
+    camstream::MediaController network(network_output(receiver.port));
+    camstream::MediaController local;
+    const camstream::MediaProcessingConfig scaled{camstream::MediaDimensions{32U, 24U}};
+    const camstream::MediaProcessingConfig equal{camstream::MediaDimensions{64U, 48U}};
+    std::string error;
+    for (const auto invalid :
+            {camstream::MediaDimensions{0U, 24U}, {31U, 24U}, {128U, 96U}, {32U, 32U}, {16U, 12U}})
+    {
+        if (!expect(!network.accepts(session.active, error, {invalid}), "reject scale dimensions"))
+        {
+            return false;
+        }
+    }
+    auto large = session.active;
+    large.width = 4096U;
+    large.height = 3072U;
+    if (!expect(!local.accepts(session.active, error, scaled), "reject Local scaler") ||
+            !expect(!network.accepts(large, error), "reject unscaled oversized RTP output") ||
+            !expect(network.accepts(large, error, {camstream::MediaDimensions{1024U, 768U}}),
+                    "allow scaled RTP output from a larger camera mode"))
+    {
+        return false;
+    }
+    network.fail_next_link_for_test();
+    if (!expect(!network.start(session.camera, session.active, plugin, error, scaled) &&
+                        !network.active(),
+                "scaled branch link rollback") ||
+            !expect(network.start(session.camera, session.active, plugin, error, scaled),
+                    "start scaled branch") ||
+            !expect(receiver.pull_frames(3U, 32, 24), "decode scaled 32x24 RTP/JPEG"))
+    {
+        return false;
+    }
+    const auto negotiated = network.negotiated_output();
+    if (!expect(negotiated && negotiated->size == *scaled.scale, "observed scaled encoder input") ||
+            !expect(network.stop(error), "stop scaled branch"))
+    {
+        return false;
+    }
+    receiver.close();
+    if (!receiver.open())
+    {
+        return false;
+    }
+    camstream::MediaController bypass(network_output(receiver.port));
+    return expect(bypass.start(session.camera, session.active, plugin, error, equal),
+                   "start equal-dimension bypass") &&
+           expect(receiver.pull_frames(2U), "decode bypassed 64x48 RTP/JPEG") &&
+           expect(bypass.stop(error), "stop bypass branch") && session.close();
+}
+
+bool capture_regression(const std::string& backend, const std::string& plugin)
+{
+    using namespace std::chrono_literals;
+    const auto deadline = [] { return std::chrono::steady_clock::now() + 1s; };
+    Receiver receiver;
+    HalSession session;
+    if (!receiver.open() || !session.open(backend))
+    {
+        return false;
+    }
+    camstream::MediaController local;
+    std::string error;
+    const camstream::MediaProcessingConfig capture_only{std::nullopt, true};
+    if (!expect(local.snapshot(deadline()).code == camstream::SnapshotCode::InvalidState,
+                "capture before Start") ||
+            !expect(local.start(session.camera, session.active, plugin, error),
+                    "start capture-disabled local") ||
+            !expect(local.snapshot(deadline()).code == camstream::SnapshotCode::InvalidState,
+                    "capture disabled") ||
+            !expect(local.stop(error), "stop capture-disabled local") ||
+            !expect(local.start(session.camera, session.active, plugin, error, capture_only),
+                    "start capture-enabled local"))
+    {
+        return false;
+    }
+    auto check_snapshot = [&](camstream::MediaController& controller)
+    {
+        const auto result = controller.snapshot(deadline());
+        return expect(result.code == camstream::SnapshotCode::Ok &&
+                              result.size == camstream::MediaDimensions{64U, 48U} &&
+                              decode_jpeg(result.jpeg.data(), result.jpeg.size(), 64, 48),
+                "decode original 64x48 snapshot");
+    };
+    if (!check_snapshot(local) || !check_snapshot(local) ||
+            !expect(local.stop(error), "stop capture-enabled local") ||
+            !expect(local.snapshot(deadline()).code == camstream::SnapshotCode::InvalidState,
+                    "capture after Stop"))
+    {
+        return false;
+    }
+
+    {
+        camstream::MediaController capture_network(network_output(receiver.port));
+        if (!expect(capture_network.start(
+                            session.camera, session.active, plugin, error, capture_only),
+                    "start unscaled network capture") ||
+                !expect(receiver.pull_frames(3U), "decode original network dimensions") ||
+                !check_snapshot(capture_network) ||
+                !expect(receiver.pull_frames(8U), "decode unscaled network video after capture") ||
+                !expect(capture_network.stop(error), "stop unscaled network capture"))
+        {
+            return false;
+        }
+    }
+    receiver.close();
+    if (!receiver.open())
+    {
+        return false;
+    }
+    camstream::MediaController network(network_output(receiver.port));
+    const camstream::MediaProcessingConfig combined{camstream::MediaDimensions{32U, 24U}, true};
+    return expect(network.start(session.camera, session.active, plugin, error, combined),
+                   "start combined scaler and capture") &&
+           expect(receiver.pull_frames(3U, 32, 24), "decode scaled video before snapshot") &&
+           check_snapshot(network) &&
+           expect(receiver.pull_frames(8U, 32, 24), "decode scaled video after snapshot") &&
+           expect(network.stop(error), "stop combined pipeline") && session.close();
 }
 
 } // namespace
@@ -583,6 +588,32 @@ int main(int argc, char* argv[])
     const std::string plugin = argv[2];
     if (argc == 4)
     {
+        if (std::strcmp(argv[3], "--scaler") == 0)
+        {
+            return expect(scaler_regression(backend, plugin), "scaler regression") ? 0 : 1;
+        }
+        if (std::strcmp(argv[3], "--capture") == 0)
+        {
+            return expect(capture_regression(backend, plugin), "capture regression") ? 0 : 1;
+        }
+        if (std::strcmp(argv[3], "--capture-missing-sink") == 0)
+        {
+            return expect(optional_branch_rollback(backend, plugin, true),
+                           "missing appsink with partial capture elements")
+                           ? 0
+                           : 1;
+        }
+        if (std::strcmp(argv[3], "--scaler-missing") == 0)
+        {
+            return expect(optional_branch_rollback(backend, plugin, false),
+                           "missing videoscale with partial output elements")
+                           ? 0
+                           : 1;
+        }
+        if (std::strcmp(argv[3], "--scaler-timeout") == 0)
+        {
+            return expect(scaler_timeout(backend, plugin), "scaled caps timeout rollback") ? 0 : 1;
+        }
         if (std::strcmp(argv[3], "--missing-encoder") != 0 ||
                 !expect(missing_encoder(backend, plugin), "missing encoder cleanup"))
         {

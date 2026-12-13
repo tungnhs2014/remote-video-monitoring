@@ -4,7 +4,7 @@
 
 **Platform:** Shared userspace on BeagleBone Black and Raspberry Pi 3 Model B+.
 
-**Authority:** §§2–5 define protected capture, ABI, ownership, token and lifecycle contracts. CameraService/session owns the HAL instance and backend module client reference; GStreamerController owns pipeline state, bus and coordinated teardown; `camstreamsrc` borrows HAL access. The [architecture guide](../architecture.md) explains the system; [verification](../verification.md) records evidence. Historical decisions remain in Git history and private local evidence.
+**Authority:** §§2–5 define protected capture, ABI, ownership, token and lifecycle contracts. CameraService/session owns the HAL instance and backend module client reference; MediaController owns pipeline state, bus and coordinated teardown; `camstreamsrc` borrows HAL access. The [architecture guide](../architecture.md) explains the system; [verification](../verification.md) records evidence. Historical decisions remain in Git history and private local evidence.
 
 ## 1. Scope
 
@@ -12,7 +12,7 @@ The current contract covers one camera session and one active stream per board. 
 
 ## 2. One production acquisition path
 
-Production has one capture owner: CameraService owns the HAL session, and `camstreamsrc` borrows it. Diagnostic `v4l2src` must not capture the same camera concurrently. The simulated backend **replaces** V4L2 in tests; it is not a second physical camera. Control RPCs change the session lifecycle; frame payload does not travel through gRPC.
+Production has one capture owner: CameraService owns the HAL session, and `camstreamsrc` borrows it. Diagnostic `v4l2src` must not capture the same camera concurrently. The simulated backend replaces V4L2 in tests. Continuous video stays on RTP/UDP. When enabled, CaptureSnapshot returns one bounded JPEG derived from a copied frame in that same HAL session.
 
 ## 3. Responsibility & dependency boundaries
 
@@ -23,12 +23,12 @@ Production has one capture owner: CameraService owns the HAL session, and `camst
 |Simulated backend C11 | Fake frame descriptors/payloads, deterministic test lifecycle | Physical camera |
 |HAL C11 | C ABI, backend binding/loading, owned opaque camera instances, public token mapping, module lifetime | GStreamer types/symbols, gRPC/C++ STL |
 |`camstreamsrc` C/GObject | Borrowed HAL access, caps, copy-first GstBuffer/metadata/frame release bridge | HAL instance/module reference; direct device open/ioctl |
-|Controller C++17 | GStreamer pipeline state, bus and coordinated teardown | Direct backend fd/queue; HAL instance/module reference |
+|MediaController C++17 | GStreamer pipeline state, bus, directly composed Streaming and Capture, coordinated teardown | Direct backend fd/queue; HAL instance/module reference |
 |CameraService C++17 | HAL instance and backend module client reference, authoritative session state, orchestration, RPC policy | Per-frame V4L2 mechanics |
 |gRPC adapter | Validate requests, check cancellation and map statuses; gRPC/client enforce deadlines; **no authentication or TLS is implemented** | Own camera instance independently |
 |Receiver | Decode/display video on laptop | Direct HAL/BBB device access |
 
-Dependency arrow should generally point downward: gRPC adapter → service → controller/plugin → HAL → backend → kernel. HAL must build/test without GStreamer and RPC. Backend must be usable/testable without service. Avoid cyclic libraries and hidden singleton side channels.
+Dependency arrow should generally point downward: gRPC adapter → service → MediaController → camstreamsrc → HAL → backend → kernel. HAL must build/test without GStreamer and RPC. Backend must be usable/testable without service. Avoid cyclic libraries and hidden singleton side channels.
 
 Architecture/language and the ABI, ownership and concurrency invariants (§§4–5) are protected. Copy-first and the CameraService HAL owner placement are approved.
 
@@ -80,18 +80,28 @@ The caller must serialize calls on the same HAL instance, including wait/acquire
 
 Before teardown, prevent new acquisition and coordinate completion/cancellation of in-flight calls; resolve frame ownership through the existing release/cleanup paths, then stop/close/destroy according to baseline lifecycle, and release the caller's module reference separately. Preserve destroy's best-effort cleanup behavior on failures; do not invent a new indefinitely blocking destroy or pretend failed release succeeded.
 
-CameraService/session owns the HAL instance and backend module client reference; `camstreamsrc` borrows the instance and performs copy-first acquisition. GStreamerController owns pipeline state, bus and coordinated teardown. Caller serialization includes bounded capture waits and stop coordination. An optional wrapped-memory finalizer cannot call HAL concurrently with acquisition or teardown; it needs a separately approved serialization/lifetime bridge.
+CameraService/session owns the HAL instance and backend module client reference; `camstreamsrc` borrows the instance and performs copy-first acquisition. MediaController owns pipeline state, bus and coordinated teardown. Caller serialization includes bounded capture waits and stop coordination. An optional wrapped-memory finalizer cannot call HAL concurrently with acquisition or teardown; it needs a separately approved serialization/lifetime bridge.
 
 Configure reports requested and driver-confirmed active modes separately. A valid active YUYV geometry and nonzero rational frame interval must be confirmed before committing Configured; source caps and nominal duration derive from that active mode, not the request. A missing or ambiguous Video Capture node is not resolved by assuming `/dev/video0`. The implemented logical mapping and generation rules are in the [control contract](../control-subsystem.md).
 
-Stop closes source admission, requests flushing, moves the pipeline to NULL, waits for quiescence, retries any pending frame release and unbinds before HAL teardown. If quiescence fails, dependent contexts remain owned. HAL cleanup follows the actual state: a Configured context skips stop; a Started context attempts stop before close. A failed stop must retain its primary error and cannot justify an invalid close; destroy remains best effort after quiescence. A lost or canceled RPC reply does not roll back a committed operation; clients reconcile with GetStatus. See [control](../control-subsystem.md) and [media](../media-subsystem.md) for the implemented transitions.
+Normal Stop follows this order:
+
+1. MediaController polls the bus and closes Capture admission when the Capture branch exists. It requests source stop/flushing.
+2. The controller transitions the pipeline to NULL and confirms quiescence. It polls for any queued bus error.
+3. If bound, it retries any pending HAL frame release and unbinds `camstreamsrc` only after ownership is resolved.
+4. It detaches the appsink callback and Capture probe, releases both tee request pads where present, and removes the RTP encoder probe if installed. It detaches the bus sync handler and releases its bus, graph and plugin references. The Local handoff connection follows its fakesink element.
+5. CameraService performs state-valid HAL cleanup. A Configured camera skips HAL Stop. A Started camera attempts Stop before Close and skips Close if still started. Service calls best-effort HAL Destroy after graph quiescence, then releases its separate module client reference.
+
+If the controller cannot reach NULL/quiescence, retry pending release or unbind, normal Stop reports failure and retains the dependent graph and HAL context in Faulted. A later Stop can retry cleanup. Once controller teardown completes, Service can reach Idle and still report a cleanup error. The exact precedence between initiating and cleanup diagnostics remains open in [verification](../verification.md#open-risks-and-release-decisions).
+
+Terminal Service/Controller destruction attempts Stop. If it cannot safely resolve an active graph, it aborts rather than letting callbacks outlive their HAL owner. Final HAL Destroy after quiescence follows §4.2 and attempts cleanup even if some release attempts fail. A lost or canceled RPC reply does not roll back a committed operation. Clients reconcile with GetStatus. See [control](../control-subsystem.md) and [media](../media-subsystem.md) for the implemented transitions.
 
 ## 5. Ownership matrix
 
 | Resource | Creator | Owner during use | Release condition |
 |---|---|---|---|
 |V4L2 device FD | V4L2 backend `open` | One backend instance | Explicit close, after stream/buffer teardown |
-|MMAP V4L2 buffer | Backend `REQBUFS/mmap` | Backend/driver queue by state | Only after outstanding user frames resolved |
+|MMAP V4L2 buffer | Backend `REQBUFS/mmap` | Backend/driver queue by state | Resolve outstanding user frames for normal Stop/Close. Final destroy attempts cleanup as described in §4.4. |
 |Backend instance | HAL calls backend `create` | HAL camera object | Backend `destroy` while module loaded |
 |HAL camera instance | CameraService/session calls HAL `create` | CameraService/session; `camstreamsrc` borrows | Quiesce source, stop/close, then destroy |
 |Backend module handle | HAL runtime `dlopen` | HAL runtime | Final client release, guarded by no live instances/create reservations; §4.3 |
@@ -99,8 +109,9 @@ Stop closes source admission, requests flushing, moves the pipeline to NULL, wai
 |HAL public frame token | HAL acquisition mapping | One HAL camera outstanding frame | Successful HAL frame release or verified cleanup |
 |Backend internal token | Backend acquisition | Backend + HAL mapping | Backend release after user consumption |
 |Copied GstBuffer memory | `camstreamsrc` copy | GStreamer ref holders | GStreamer memory lifetime; HAL token already released before publication |
+|Snapshot JPEG bytes | Capture result | Service/RPC caller after copy | Independent of sample, pipeline and HAL lifetime |
 |Wrapped HAL memory (optional) | Separately approved bridge | HAL owns storage; downstream borrows through lease | Final memory owner notifies serialized HAL release; not an existing retain API |
-|GStreamer pipeline and bus | GStreamerController | Active streaming session | Coordinated Stop/teardown after buffer owners resolved |
+|GStreamer pipeline and bus | MediaController | Active streaming session | Coordinated teardown after pending HAL ownership is resolved |
 |Service/gRPC server | Process bootstrap | Long-lived application | Graceful process shutdown |
 
 **Current copy-first contract:** copy into independently owned GstBuffer storage, successfully release the HAL token, then publish. If release fails, retain cleanup ownership and report failure; do not publish a normal success. Copied downstream buffers can outlive HAL teardown because they no longer borrow HAL storage.

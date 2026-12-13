@@ -4,7 +4,7 @@ RVM shares one userspace camera, media and control implementation across BeagleB
 
 ## Buildroot model
 
-Buildroot cross-compiles against a target sysroot containing ARM headers and libraries. An Ubuntu executable cannot be copied into the firmware, and an ARM executable built against the wrong sysroot can fail despite having the correct instruction set. The repository's [BR2_EXTERNAL tree](../br2-external/) adds one [shared RVM package](../br2-external/package/remote-video-monitoring/remote-video-monitoring.mk) and two defconfigs. The package enables gRPC, Protocol Buffers and GStreamer dependencies, builds the current local RVM checkout with tests off, and installs only the CMake `Runtime` component. Its SysV init script and default config are installed separately.
+Buildroot cross-compiles against a target sysroot containing ARM headers and libraries. An Ubuntu executable cannot be copied into the firmware, and an ARM executable built against the wrong sysroot can fail despite having the correct instruction set. The repository's [BR2_EXTERNAL tree](../br2-external/) adds one [shared RVM package](../br2-external/package/remote-video-monitoring/remote-video-monitoring.mk) and two defconfigs. The package enables gRPC, Protocol Buffers and GStreamer dependencies, builds the local RVM sources with tests off, and installs only the CMake `Runtime` component. Its SysV init script and default config are installed separately.
 
 ```mermaid
 flowchart TB
@@ -38,7 +38,15 @@ For the [illustrative C270 session](architecture.md#purpose-and-example), the bo
 
 ## Runtime installation and boot
 
-The package places `/usr/bin/camstream-grpc-server`, the HAL library, `/usr/lib/camstream/backends/libcamstream-camera-backend-v4l2.so`, and `/usr/lib/gstreamer-1.0/libgstcamstreamsrc.so` in the target image. A symlink at `/usr/lib/libgstcamstreamsrc.so` supports direct server loading. It installs [`/etc/default/remote-video-monitoring`](../br2-external/package/remote-video-monitoring/remote-video-monitoring.conf) and [`S90remote-video-monitoring`](../br2-external/package/remote-video-monitoring/S90remote-video-monitoring). The simulated backend, host client, tests and development headers are outside the Runtime install.
+The package installs `/usr/bin/camstream-grpc-server`, `/usr/lib/libcamstream-camera-hal.so`, `/usr/lib/camstream/backends/libcamstream-camera-backend-v4l2.so` and `/usr/lib/gstreamer-1.0/libgstcamstreamsrc.so` through the CMake Runtime component. Its post-install hook creates `/usr/lib/libgstcamstreamsrc.so` with the relative target `gstreamer-1.0/libgstcamstreamsrc.so` for direct server loading. It installs [`/etc/default/remote-video-monitoring`](../br2-external/package/remote-video-monitoring/remote-video-monitoring.conf) and [`S90remote-video-monitoring`](../br2-external/package/remote-video-monitoring/S90remote-video-monitoring). The simulated backend, host client, tests and development headers are outside the Runtime install.
+
+The target SDK supplies `gstreamer-app-1.0` headers and the `libgstapp-1.0` link library.
+Media links that API when building Capture. The package also selects the Base `app` plugin
+(`libgstapp.so`, which registers `appsink`) and `videoconvertscale` (which registers `videoscale`)
+for both boards. The Good JPEG, RTP and UDP plugins provide `jpegenc`, `rtpjpegpay` and `udpsink`.
+Verify installed plugin files and the RVM alias in the final root filesystem. Then use
+`gst-inspect-1.0` on the booted board to confirm that the required factories load. A saved
+configuration and a successful SDK link establish build inputs only.
 
 The service config defaults to source `/dev/video0`, loopback gRPC and local `fakesink`. This source is a placeholder mapping that must be checked against the booted board's Video Capture node. The init script passes backend, plugin, source and listener paths explicitly. Wi-Fi startup order does not guarantee DHCP, camera presence or receiver readiness; verify them after boot.
 
@@ -46,7 +54,7 @@ Both overlays include only an example Wi-Fi file. The Pi post-build script remov
 
 ## Provenance and new boards
 
-The known Buildroot source input is tag `2026.02.3`, commit `679b9ead7620bbf193620d1ebf56f53c1764d37a`; [getting started](getting-started.md#prepare-ubuntu-and-source-inputs) checks the checkout. `SITE_METHOD=local` means the package copies the **current RVM working tree**, including edits, so a successful build is not an immutable release. Keep BBB and Pi output directories separate and record the RVM revision, dirty state, Buildroot revision, effective `.config`, toolchain and image hashes together. A package-only rebuild may update `target/` without regenerating `images/sdcard.img`.
+The known Buildroot source input is tag `2026.02.3`, commit `679b9ead7620bbf193620d1ebf56f53c1764d37a`. [Getting started](getting-started.md#prepare-ubuntu-and-source-inputs) checks the checkout. The `SITE_METHOD=local` build copies a filtered subset of the current working tree, including uncommitted application edits. The package excludes tests, documentation, BSP metadata and named private or generated directories from the application copy. Buildroot consumes the BSP separately through `BR2_EXTERNAL`. Keep BBB and Pi outputs separate and record the RVM revision, dirty state, Buildroot revision, effective `.config`, toolchain and image hash together. A package-only rebuild may update `target/` without regenerating `images/sdcard.img`.
 
 Within each independent output directory, `host/` contains build tools and the cross compiler; `staging/` (typically a link to the target sysroot under `host/`) supplies ARM headers and libraries to package builds; `build/` holds package work directories; `target/` is the assembled target filesystem before final image creation; `images/` contains boot, filesystem and complete card images. The bootable `images/sdcard.img` is produced later from selected boot and root filesystem inputs. A populated or newly updated `target/` does not prove that the final image was regenerated or that either board booted it; inspect image hash and booted root identity separately.
 

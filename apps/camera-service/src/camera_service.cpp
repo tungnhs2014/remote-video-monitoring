@@ -3,6 +3,7 @@
 #define CAMSTREAM_LOG_MODULE "camera-service"
 #include <camstream/common/log.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -32,9 +33,19 @@ CameraServiceResult success()
     return {true, CAMSTREAM_CAMERA_STATUS_OK, {}};
 }
 
+MediaProcessingConfig normalize_processing(
+        MediaProcessingConfig processing, const camstream_camera_stream_config_v1& active)
+{
+    if (processing.scale == MediaDimensions{active.width, active.height})
+    {
+        processing.scale.reset();
+    }
+    return processing;
+}
+
 } // namespace
 
-CameraService::CameraService(MediaOutputConfig media) : controller_(std::move(media))
+CameraService::CameraService(MediaOutputConfig media) : m_controller(std::move(media))
 {
 }
 
@@ -46,7 +57,7 @@ CameraService::~CameraService() noexcept
         if (!result.success)
         {
             CAM_LOGE("shutdown cleanup failed: %s", result.detail.c_str());
-            if (controller_.active())
+            if (m_controller.active())
             {
                 std::abort(); // Cannot free a camera while source callbacks may still borrow it.
             }
@@ -62,13 +73,13 @@ CameraServiceResult CameraService::hal_failure(
         const char* operation, camstream_camera_status_t code) const
 {
     char detail[256] = {0};
-    if (camera_ == nullptr)
+    if (m_camera == nullptr)
     {
         (void)camstream_camera_hal_get_last_error(detail, sizeof(detail));
     }
     else
     {
-        (void)camstream_camera_get_last_error(camera_, detail, sizeof(detail));
+        (void)camstream_camera_get_last_error(m_camera, detail, sizeof(detail));
     }
     return {false, code, std::string(operation) + " failed: " + detail};
 }
@@ -76,7 +87,7 @@ CameraServiceResult CameraService::hal_failure(
 CameraServiceResult CameraService::check_generation_locked(
         std::optional<std::uint64_t> expected_generation) const
 {
-    if (expected_generation && *expected_generation != generation_)
+    if (expected_generation && *expected_generation != m_generation)
     {
         return {false, CAMSTREAM_CAMERA_STATUS_INVALID_STATE,
                 "stale camera generation; query GetStatus"};
@@ -87,36 +98,34 @@ CameraServiceResult CameraService::check_generation_locked(
 CameraServiceResult CameraService::finish_locked(CameraServiceOperation operation,
         CameraServiceState previous_state, CameraServiceResult result)
 {
-    if (state_ != previous_state && generation_ != std::numeric_limits<std::uint64_t>::max())
+    if (m_state != previous_state && m_generation != std::numeric_limits<std::uint64_t>::max())
     {
-        ++generation_;
+        ++m_generation;
     }
-    last_operation_ = operation;
-    last_operation_success_ = result.success;
-    last_operation_status_ = result.hal_status;
-    last_error_ = result.success ? std::string{} : result.detail;
+    m_lastOperation = operation;
+    m_lastOperationSuccess = result.success;
+    m_lastOperationStatus = result.hal_status;
+    m_lastError = result.success ? std::string{} : result.detail;
     if (result.success)
     {
-        result.committed_status = CameraServiceStatus{state_, requested_, active_,
-                controller_.frames(), generation_, last_operation_, last_operation_success_,
-                last_operation_status_, last_error_};
+        result.committed_status = status_locked();
     }
     return result;
 }
 
 CameraServiceResult CameraService::configure(const std::string& backend_path,
         const std::string& plugin_path, const camstream_camera_stream_config_v1& requested,
-        std::optional<std::uint64_t> expected_generation)
+        std::optional<std::uint64_t> expected_generation, const MediaProcessingConfig& processing)
 {
-    std::lock_guard<std::mutex> operation_lock(operation_mutex_);
+    std::lock_guard<std::mutex> operation_lock(m_operationMutex);
 #ifdef CAMSTREAM_CONTROL_TESTING
-    if (before_configure_hook_)
+    if (m_beforeConfigureHook)
     {
-        before_configure_hook_();
+        m_beforeConfigureHook();
     }
 #endif
 
-    const CameraServiceState previous_state = state_;
+    const CameraServiceState previous_state = m_state;
     CameraServiceResult generation_check = check_generation_locked(expected_generation);
     if (!generation_check.success)
     {
@@ -124,17 +133,17 @@ CameraServiceResult CameraService::configure(const std::string& backend_path,
                 CameraServiceOperation::Configure, previous_state, std::move(generation_check));
     }
 
-    const bool rollback_on_exception = state_ == CameraServiceState::Idle && !module_loaded_;
+    const bool rollback_on_exception = m_state == CameraServiceState::Idle && !m_moduleLoaded;
     try
     {
         CameraServiceResult operation_result =
-                configure_locked(backend_path, plugin_path, requested);
+                configure_locked(backend_path, plugin_path, requested, processing);
         return finish_locked(
                 CameraServiceOperation::Configure, previous_state, std::move(operation_result));
     }
     catch (...)
     {
-        if (rollback_on_exception && state_ != CameraServiceState::Configured)
+        if (rollback_on_exception && m_state != CameraServiceState::Configured)
         {
             try
             {
@@ -152,13 +161,14 @@ CameraServiceResult CameraService::configure(const std::string& backend_path,
 #ifdef CAMSTREAM_CONTROL_TESTING
 void CameraService::set_before_configure_hook(std::function<void()> hook)
 {
-    std::lock_guard<std::mutex> operation_lock(operation_mutex_);
-    before_configure_hook_ = std::move(hook);
+    std::lock_guard<std::mutex> operation_lock(m_operationMutex);
+    m_beforeConfigureHook = std::move(hook);
 }
 #endif
 
 CameraServiceResult CameraService::configure_locked(const std::string& backend_path,
-        const std::string& plugin_path, const camstream_camera_stream_config_v1& requested)
+        const std::string& plugin_path, const camstream_camera_stream_config_v1& requested,
+        const MediaProcessingConfig& processing)
 {
     if (backend_path.empty() || plugin_path.empty() ||
             std::memchr(requested.source_identifier, '\0', sizeof(requested.source_identifier)) ==
@@ -174,44 +184,50 @@ CameraServiceResult CameraService::configure_locked(const std::string& backend_p
         return {false, CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT,
                 "invalid backend, plugin or camera request"};
     }
-    if (state_ == CameraServiceState::Configured && backend_path == backend_path_ &&
-            plugin_path == plugin_path_ && same_request(requested, requested_))
+    std::string media_error;
+    if (!m_controller.validate_processing(processing, media_error))
+    {
+        return {false, CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT, std::move(media_error)};
+    }
+    if (m_state == CameraServiceState::Configured && backend_path == m_backendPath &&
+            plugin_path == m_pluginPath && same_request(requested, m_requested) &&
+            m_processing == normalize_processing(processing, m_active))
     {
         return success();
     }
-    if (state_ != CameraServiceState::Idle || module_loaded_)
+    if (m_state != CameraServiceState::Idle || m_moduleLoaded)
     {
         return {false, CAMSTREAM_CAMERA_STATUS_INVALID_STATE,
                 "Configure requires Idle or an identical configuration"};
     }
 
-    backend_path_ = backend_path;
-    plugin_path_ = plugin_path;
-    requested_ = requested;
-    camstream_camera_status_t code = camstream_camera_hal_load_backend(backend_path_.c_str());
+    m_backendPath = backend_path;
+    m_pluginPath = plugin_path;
+    m_requested = requested;
+    camstream_camera_status_t code = camstream_camera_hal_load_backend(m_backendPath.c_str());
     if (code != CAMSTREAM_CAMERA_STATUS_OK)
     {
         const CameraServiceResult result = hal_failure("load_backend", code);
-        last_error_ = result.detail;
+        m_lastError = result.detail;
         return result;
     }
-    module_loaded_ = true;
+    m_moduleLoaded = true;
 
-    code = camstream_camera_create(&camera_);
+    code = camstream_camera_create(&m_camera);
     if (code == CAMSTREAM_CAMERA_STATUS_OK)
     {
-        code = camstream_camera_open(camera_, requested.source_identifier);
+        code = camstream_camera_open(m_camera, requested.source_identifier);
         if (code == CAMSTREAM_CAMERA_STATUS_OK)
         {
-            opened_ = true;
-            active_ = {};
-            active_.abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1;
-            active_.struct_size = sizeof(active_);
-            code = camstream_camera_configure(camera_, &requested_, &active_);
+            m_opened = true;
+            m_active = {};
+            m_active.abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1;
+            m_active.struct_size = sizeof(m_active);
+            code = camstream_camera_configure(m_camera, &m_requested, &m_active);
         }
     }
-    std::string media_error;
-    if (code == CAMSTREAM_CAMERA_STATUS_OK && !controller_.accepts(active_, media_error))
+    if (code == CAMSTREAM_CAMERA_STATUS_OK &&
+            !m_controller.accepts(m_active, media_error, processing))
     {
         code = CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED;
     }
@@ -221,28 +237,29 @@ CameraServiceResult CameraService::configure_locked(const std::string& backend_p
                                                     ? hal_failure("Configure", code)
                                                     : CameraServiceResult{false, code, media_error};
         const CameraServiceResult cleanup = stop_locked();
-        last_error_ = primary.detail;
+        m_lastError = primary.detail;
         if (!cleanup.success)
         {
-            last_error_ += "; cleanup: " + cleanup.detail;
+            m_lastError += "; cleanup: " + cleanup.detail;
         }
-        CAM_LOGE("%s", last_error_.c_str());
-        return {false, primary.hal_status, last_error_};
+        CAM_LOGE("%s", m_lastError.c_str());
+        return {false, primary.hal_status, m_lastError};
     }
 
-    state_ = CameraServiceState::Configured;
-    last_error_.clear();
-    CAM_LOGI("configured source=%s active=%ux%u fps=%u/%u", active_.source_identifier,
-            active_.width, active_.height, active_.frame_rate_numerator,
-            active_.frame_rate_denominator);
+    m_processing = normalize_processing(processing, m_active);
+    m_state = CameraServiceState::Configured;
+    m_lastError.clear();
+    CAM_LOGI("configured source=%s active=%ux%u fps=%u/%u", m_active.source_identifier,
+            m_active.width, m_active.height, m_active.frame_rate_numerator,
+            m_active.frame_rate_denominator);
     return success();
 }
 
 CameraServiceResult CameraService::start(std::optional<std::uint64_t> expected_generation)
 {
-    std::lock_guard<std::mutex> operation_lock(operation_mutex_);
+    std::lock_guard<std::mutex> operation_lock(m_operationMutex);
 
-    const CameraServiceState previous_state = state_;
+    const CameraServiceState previous_state = m_state;
     CameraServiceResult generation_check = check_generation_locked(expected_generation);
     if (!generation_check.success)
     {
@@ -251,7 +268,7 @@ CameraServiceResult CameraService::start(std::optional<std::uint64_t> expected_g
     }
 
     const bool rollback_on_exception =
-            state_ == CameraServiceState::Configured && camera_ != nullptr;
+            m_state == CameraServiceState::Configured && m_camera != nullptr;
     try
     {
         CameraServiceResult operation_result = start_locked();
@@ -260,7 +277,7 @@ CameraServiceResult CameraService::start(std::optional<std::uint64_t> expected_g
     }
     catch (...)
     {
-        if (rollback_on_exception && state_ != CameraServiceState::Streaming)
+        if (rollback_on_exception && m_state != CameraServiceState::Streaming)
         {
             try
             {
@@ -277,44 +294,44 @@ CameraServiceResult CameraService::start(std::optional<std::uint64_t> expected_g
 
 CameraServiceResult CameraService::start_locked()
 {
-    if (state_ != CameraServiceState::Configured || camera_ == nullptr)
+    if (m_state != CameraServiceState::Configured || m_camera == nullptr)
     {
         return {false, CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "Start requires Configured"};
     }
-    const camstream_camera_status_t code = camstream_camera_start(camera_);
+    const camstream_camera_status_t code = camstream_camera_start(m_camera);
     if (code != CAMSTREAM_CAMERA_STATUS_OK)
     {
         const CameraServiceResult result = hal_failure("start", code);
-        state_ = CameraServiceState::Faulted;
-        last_error_ = result.detail;
+        m_state = CameraServiceState::Faulted;
+        m_lastError = result.detail;
         return result;
     }
-    started_ = true;
+    m_started = true;
 
     std::string error;
-    if (!controller_.start(camera_, active_, plugin_path_, error))
+    if (!m_controller.start(m_camera, m_active, m_pluginPath, error, *m_processing))
     {
         const CameraServiceResult cleanup = stop_locked();
-        last_error_ = "pipeline start failed: " + error;
+        m_lastError = "pipeline start failed: " + error;
         if (!cleanup.success)
         {
-            last_error_ += "; cleanup: " + cleanup.detail;
+            m_lastError += "; cleanup: " + cleanup.detail;
         }
-        CAM_LOGE("%s", last_error_.c_str());
-        return {false, CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, last_error_};
+        CAM_LOGE("%s", m_lastError.c_str());
+        return {false, CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, m_lastError};
     }
-    state_ = CameraServiceState::Streaming;
-    last_error_.clear();
+    m_state = CameraServiceState::Streaming;
+    m_lastError.clear();
     return success();
 }
 
 CameraServiceResult CameraService::stop_locked()
 {
     std::string pipeline_error;
-    if (!controller_.stop(pipeline_error))
+    if (!m_controller.stop(pipeline_error))
     {
-        state_ = CameraServiceState::Faulted;
-        last_error_ = pipeline_error;
+        m_state = CameraServiceState::Faulted;
+        m_lastError = pipeline_error;
         return {false, CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, pipeline_error};
     }
 
@@ -323,15 +340,15 @@ CameraServiceResult CameraService::stop_locked()
     {
         first = {false, CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, pipeline_error};
     }
-    else if (state_ == CameraServiceState::Faulted && !last_error_.empty())
+    else if (m_state == CameraServiceState::Faulted && !m_lastError.empty())
     {
-        first = {false, CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, last_error_};
+        first = {false, CAMSTREAM_CAMERA_STATUS_INTERNAL_ERROR, m_lastError};
     }
-    if (camera_ != nullptr)
+    if (m_camera != nullptr)
     {
-        if (started_)
+        if (m_started)
         {
-            const camstream_camera_status_t code = camstream_camera_stop(camera_);
+            const camstream_camera_status_t code = camstream_camera_stop(m_camera);
             if (code != CAMSTREAM_CAMERA_STATUS_OK)
             {
                 if (first.success)
@@ -341,23 +358,23 @@ CameraServiceResult CameraService::stop_locked()
             }
             else
             {
-                started_ = false;
+                m_started = false;
             }
         }
-        if (!started_ && opened_)
+        if (!m_started && m_opened)
         {
-            const camstream_camera_status_t code = camstream_camera_close(camera_);
+            const camstream_camera_status_t code = camstream_camera_close(m_camera);
             if (code != CAMSTREAM_CAMERA_STATUS_OK && first.success)
             {
                 first = hal_failure("close", code);
             }
         }
-        camstream_camera_destroy(camera_); // Best effort after all source callbacks have quiesced.
-        camera_ = nullptr;
-        opened_ = false;
-        started_ = false;
+        camstream_camera_destroy(m_camera); // Best effort after all source callbacks have quiesced.
+        m_camera = nullptr;
+        m_opened = false;
+        m_started = false;
     }
-    if (module_loaded_)
+    if (m_moduleLoaded)
     {
         const camstream_camera_status_t code = camstream_camera_hal_unload_backend();
         if (code != CAMSTREAM_CAMERA_STATUS_OK)
@@ -369,22 +386,23 @@ CameraServiceResult CameraService::stop_locked()
         }
         else
         {
-            module_loaded_ = false;
+            m_moduleLoaded = false;
         }
     }
-    state_ = module_loaded_ ? CameraServiceState::Faulted : CameraServiceState::Idle;
-    active_ = {};
+    m_state = m_moduleLoaded ? CameraServiceState::Faulted : CameraServiceState::Idle;
+    m_active = {};
+    m_processing.reset();
     if (!first.success)
     {
-        last_error_ = first.detail;
+        m_lastError = first.detail;
     }
     return first;
 }
 
 CameraServiceResult CameraService::stop(std::optional<std::uint64_t> expected_generation)
 {
-    std::lock_guard<std::mutex> operation_lock(operation_mutex_);
-    const CameraServiceState previous_state = state_;
+    std::lock_guard<std::mutex> operation_lock(m_operationMutex);
+    const CameraServiceState previous_state = m_state;
 
     CameraServiceResult generation_check = check_generation_locked(expected_generation);
     if (!generation_check.success)
@@ -400,10 +418,10 @@ CameraServiceResult CameraService::stop(std::optional<std::uint64_t> expected_ge
 CameraServiceCapabilities CameraService::discover(
         const std::string& backend_path, const std::string& source_identifier)
 {
-    std::lock_guard<std::mutex> operation_lock(operation_mutex_);
-    const CameraServiceState previous_state = state_;
+    std::lock_guard<std::mutex> operation_lock(m_operationMutex);
+    const CameraServiceState previous_state = m_state;
 
-    if (state_ != CameraServiceState::Idle || module_loaded_)
+    if (m_state != CameraServiceState::Idle || m_moduleLoaded)
     {
         CameraServiceResult rejected{
                 false, CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "capability discovery requires Idle"};
@@ -425,17 +443,17 @@ CameraServiceCapabilities CameraService::discover(
     try
     {
         // The temporary camera uses the same service ownership and operation lock as Configure.
-        backend_path_ = backend_path;
-        camstream_camera_status_t code = camstream_camera_hal_load_backend(backend_path_.c_str());
+        m_backendPath = backend_path;
+        camstream_camera_status_t code = camstream_camera_hal_load_backend(m_backendPath.c_str());
         if (code == CAMSTREAM_CAMERA_STATUS_OK)
         {
-            module_loaded_ = true;
-            code = camstream_camera_create(&camera_);
+            m_moduleLoaded = true;
+            code = camstream_camera_create(&m_camera);
         }
         if (code == CAMSTREAM_CAMERA_STATUS_OK)
         {
-            code = camstream_camera_open(camera_, source_identifier.c_str());
-            opened_ = code == CAMSTREAM_CAMERA_STATUS_OK;
+            code = camstream_camera_open(m_camera, source_identifier.c_str());
+            m_opened = code == CAMSTREAM_CAMERA_STATUS_OK;
         }
 
         if (code == CAMSTREAM_CAMERA_STATUS_OK)
@@ -443,7 +461,7 @@ CameraServiceCapabilities CameraService::discover(
             camstream_camera_capabilities_v1 capabilities{};
             capabilities.abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1;
             capabilities.struct_size = sizeof(capabilities);
-            code = camstream_camera_get_capabilities(camera_, &capabilities);
+            code = camstream_camera_get_capabilities(m_camera, &capabilities);
             if (code == CAMSTREAM_CAMERA_STATUS_OK)
             {
                 if (capabilities.stream_config_count > 128U)
@@ -461,7 +479,7 @@ CameraServiceCapabilities CameraService::discover(
                         camstream_camera_stream_config_v1 mode{};
                         mode.abi_version = CAMSTREAM_CAMERA_ABI_VERSION_V1;
                         mode.struct_size = sizeof(mode);
-                        code = camstream_camera_get_stream_configuration(camera_, index, &mode);
+                        code = camstream_camera_get_stream_configuration(m_camera, index, &mode);
                         if (code != CAMSTREAM_CAMERA_STATUS_OK)
                         {
                             break;
@@ -477,7 +495,7 @@ CameraServiceCapabilities CameraService::discover(
             discovered.result = hal_failure("discover", code);
         }
 
-        if (module_loaded_)
+        if (m_moduleLoaded)
         {
             const CameraServiceResult cleanup = stop_locked();
             if (!cleanup.success && discovered.result.success)
@@ -496,7 +514,7 @@ CameraServiceCapabilities CameraService::discover(
     }
     catch (...)
     {
-        if (module_loaded_)
+        if (m_moduleLoaded)
         {
             try
             {
@@ -511,24 +529,75 @@ CameraServiceCapabilities CameraService::discover(
     }
 }
 
-CameraServiceStatus CameraService::status()
+SnapshotResult CameraService::snapshot(std::uint64_t expected_generation,
+        std::chrono::steady_clock::time_point deadline, const std::function<bool()>& cancelled)
 {
-    std::lock_guard<std::mutex> operation_lock(operation_mutex_);
-    if (state_ == CameraServiceState::Streaming)
+    std::lock_guard<std::mutex> operation_lock(m_operationMutex);
+    const auto now = std::chrono::steady_clock::now();
+    SnapshotResult result;
+    if (now >= deadline)
+    {
+        result.code = SnapshotCode::Timeout;
+        return result;
+    }
+    if (cancelled && cancelled())
+    {
+        result.code = SnapshotCode::Cancelled;
+        return result;
+    }
+    if (expected_generation != m_generation)
+    {
+        result.code = SnapshotCode::StaleGeneration;
+        return result;
+    }
+    if (m_state != CameraServiceState::Streaming || !m_processing || !m_processing->capture_enabled)
+    {
+        result.code = SnapshotCode::InvalidState;
+        return result;
+    }
+
+    result = m_controller.snapshot(std::min(deadline, now + std::chrono::seconds(1)), cancelled);
+    if (result.code == SnapshotCode::PipelineFault)
+    {
+        observe_pipeline_fault_locked();
+    }
+    if (result.code == SnapshotCode::Ok)
+    {
+        result.generation = m_generation;
+    }
+    return result;
+}
+
+void CameraService::observe_pipeline_fault_locked()
+{
+    if (m_state == CameraServiceState::Streaming)
     {
         std::string bus_error;
-        if (!controller_.poll_bus(bus_error))
+        if (!m_controller.poll_bus(bus_error))
         {
-            state_ = CameraServiceState::Faulted;
-            last_error_ = bus_error;
-            if (generation_ != std::numeric_limits<std::uint64_t>::max())
+            m_state = CameraServiceState::Faulted;
+            m_lastError = bus_error;
+            if (m_generation != std::numeric_limits<std::uint64_t>::max())
             {
-                ++generation_;
+                ++m_generation;
             }
         }
     }
-    return {state_, requested_, active_, controller_.frames(), generation_, last_operation_,
-            last_operation_success_, last_operation_status_, last_error_};
+}
+
+CameraServiceStatus CameraService::status_locked() const
+{
+    return {m_state, m_requested, m_active, m_controller.frames(), m_generation, m_lastOperation,
+            m_lastOperationSuccess, m_lastOperationStatus, m_lastError, m_processing,
+            m_state == CameraServiceState::Streaming ? m_controller.negotiated_output()
+                                                     : std::nullopt};
+}
+
+CameraServiceStatus CameraService::status()
+{
+    std::lock_guard<std::mutex> operation_lock(m_operationMutex);
+    observe_pipeline_fault_locked();
+    return status_locked();
 }
 
 } // namespace camstream

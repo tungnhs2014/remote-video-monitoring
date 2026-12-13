@@ -1,6 +1,6 @@
 # Media subsystem
 
-GStreamer turns the HAL's temporary camera frame view into independently owned media buffers and, in network mode, encodes them for an Ubuntu receiver. The `libgstcamstreamsrc.so` **plugin** registers the `camstreamsrc` **element**; the element is a runtime pipeline instance, not the library file. **Pads** connect elements, **caps** describe negotiated format and timing, and a **GstBuffer** carries actual bytes and timestamps. A **pipeline** manages their shared state and clock. RVM uses these primitives directly; it does not add a second camera acquisition path. The [source plugin](../plugins/camstreamsrc/src/camstreamsrc.c) is C/GObject; the [controller](../libs/gstreamer-controller/src/gstreamer_controller.cpp) is C++17.
+GStreamer turns the HAL's temporary camera frame view into independently owned media buffers and, in network mode, encodes them for an Ubuntu receiver. The `libgstcamstreamsrc.so` **plugin** registers the `camstreamsrc` **element**; the element is a runtime pipeline instance, not the library file. **Pads** connect elements, **caps** describe negotiated format and timing, and a **GstBuffer** carries actual bytes and timestamps. A **pipeline** manages their shared state and clock. RVM uses these primitives directly; it does not add a second camera acquisition path. The [source plugin](../plugins/camstreamsrc/src/camstreamsrc.c) is C/GObject; [MediaController](../libs/media/src/media_controller.h) is an internal C++17 interface used by CameraService and the network tests. The Camera Subsystem handles devices and frame tokens. The Media Subsystem depends on HAL through the source plugin and manages GStreamer output.
 
 ## Source and pipeline boundaries
 
@@ -15,11 +15,59 @@ flowchart LR
     U -->|"RTP/JPEG over UDP"| R["Ubuntu: udpsrc → jitterbuffer → depay → decode → video sink"]
 ```
 
-The Controller selects exactly one of these two graphs per session. Arrows after `camstreamsrc` carry GStreamer buffers through element links; only `udpsink` sends UDP datagrams. The receiver is a separate process on Ubuntu.
+These are the two output paths with processing disabled. MediaController selects one output per
+session. Sender element links carry GStreamer buffers. The link from `udpsink` to the separate
+Ubuntu receiver carries UDP datagrams.
 
-The controller creates, links and starts the selected graph. Network mode uses a two-buffer downstream-leaky queue so a slow encoder does not grow unbounded queued frames. `rtpjpegpay` uses static payload type 26 and a 1200-byte Maximum Transmission Unit (MTU). RTP-JPEG has additional active-dimension constraints (multiples of eight, at most 2040) beyond the local source's YUYV/even-width and representability checks. The destination is a numeric IPv4 address and UDP port selected when the server starts, not a per-RPC field. The Ubuntu receiver pipeline is documented with runnable commands in [getting started](getting-started.md#receive-video-on-ubuntu).
+The controller owns the pipeline, lifecycle and bus. Its directly composed [Streaming component](../libs/media/src/streaming/streaming.cpp) creates the selected output and registers sender observations. Internals live under `libs/media/src/` and [shared value types](../libs/media/include/camstream/media/media_types.h) under `include/`. Network mode uses a two-buffer queue that drops the oldest frame under backpressure. `rtpjpegpay` uses payload type 26 and a 1200-byte MTU. The operator selects the UDP destination when the server starts. See [getting started](getting-started.md#receive-video-on-ubuntu) for the receiver pipeline.
 
-JPEG is available in the target GStreamer package set and reduces raw YUY2 network bandwidth without adding a new camera format to HAL. It costs CPU and does not provide interframe compression. UDP avoids a blocking media acknowledgement path and fits RTP/JPEG's packet model, but packet loss, ordering and receiver availability are not guaranteed. The bounded queue favors recent frames when encoding falls behind; measure drops and decoded delivery on Ubuntu before claiming performance.
+## Software scaler and JPEG snapshot
+
+The [scaler functions](../libs/media/src/scaler/scaler.cpp) validate a requested RTP/JPEG
+downscale against the active HAL mode. Output keeps YUY2, the same frame rate and square-pixel
+aspect ratio. Dimensions must be positive, fit the buffer representation, be multiples of eight
+and be at most 2040. Upscaling and changes in aspect ratio are rejected. Equal sizes bypass
+scaling. The scaler implementation is a set of functions that configure GStreamer's existing
+`videoscale` and `capsfilter` before network JPEG encoding. With scaling active, the controller
+uses a one-second readiness deadline after PLAYING while it waits for the first encoded JPEG
+and checks the encoder-input caps. This deadline applies to the readiness loop. With scaling
+bypassed, Status reports the effective output once observed.
+
+```mermaid
+flowchart TB
+    S["camstreamsrc / owned raw copies"] --> T["Raw tee"]
+    T --> C["Capture queue / one frame"]
+    C --> G["Request gate"] --> E["jpegenc / original size"]
+    E --> A["appsink → owned JPEG result"]
+    T --> Q["Output queue / two frames"]
+    Q -->|"Local only"| L["fakesink"]
+    Q -->|"Network only"| V["Optional scale and caps filter"]
+    V --> J["jpegenc → rtpjpegpay"] --> U["udpsink"]
+```
+
+This graph shows Capture enabled. MediaController selects one output, Local or Network.
+The raw tee feeds the Capture branch before scaling. With Capture disabled, the source links
+directly to the selected output. Scale-only operation uses the network queue, scaler and
+encoder chain without a tee.
+
+[Capture](../libs/media/src/capture/capture.cpp) admits one frame whose sampled source PTS is
+strictly greater than the request's sampled pipeline running time. The source samples PTS after
+HAL acquisition. This check compares pipeline timestamps and places no guarantee on sensor
+exposure time or the exact dequeue order relative to the request. The encoder's output PTS
+must match the admitted job. An expired or cancelled request frees the waiter, but its job keeps
+the slot until matching completion or Stop.
+The gate drops idle frames before encoding and appsink disables asynchronous preroll.
+
+Capture supports active modes up to 1920×1080 and uses JPEG quality 85. The application checks the
+1 MiB payload cap before copying into the caller's owned result. GStreamer can allocate the encoded
+buffer before that check. Capture callbacks never acquire from HAL. Both branches share the bus
+and can fault the same session.
+
+Both target configurations select the JPEG plugin. JPEG reduces raw YUY2 network bandwidth
+without adding a new camera format to HAL. It costs CPU and does not provide interframe
+compression. UDP avoids a blocking media acknowledgement path, and delivery and ordering are
+not guaranteed. The bounded queue favors recent frames when encoding falls behind. Measure
+drops and decoded delivery on Ubuntu before drawing performance conclusions.
 
 In the [illustrative C270 journey](architecture.md#purpose-and-example), a requested 640×480 YUYV frame has two bytes per pixel: a tightly packed copy would contain `640 × 480 × 2 = 614,400` raw bytes. The driver may use a larger row stride, so `camstreamsrc` validates byte counts and copies only the active row bytes. YUYV in V4L2 and YUY2 in GStreamer name the same packed 4:2:2 representation here; this mapping is **not JPEG compression**. `jpegenc` converts raw YUY2 frames into compressed JPEG images. `rtpjpegpay` packetizes those JPEG images for RTP; it does not encode them again. `udpsink` transmits packets, and Ubuntu depayloads and decodes them before display. Caps describe each stage's expected representation; they do not contain the frame payload or prove delivery.
 
@@ -66,15 +114,21 @@ GST_BUFFER_PTS(output) = pts;
 
 These are contiguous statements from the release/publication boundary; the [source](../plugins/camstreamsrc/src/camstreamsrc.c) contains the surrounding flow and cleanup paths.
 
-Presentation timestamp (PTS) is estimated from pipeline running time near acquisition, not copied directly from the backend's monotonic timestamp. Nominal duration derives from the confirmed active frame interval. `DISCONT` marks the first frame or a sequence gap. Neither metadata field measures physical exposure time, end-to-end latency or decoded receiver rate. The controller's `local_pipeline_frames` counts `fakesink` handoffs in local mode and completed JPEG buffers before RTP in network mode. Receiver FPS requires a separate decoded-frame count on Ubuntu.
+Presentation timestamp (PTS) is estimated from pipeline running time near acquisition, not copied directly from the backend's monotonic timestamp. Nominal duration derives from the confirmed active frame interval. `DISCONT` marks the first frame or a sequence gap. Neither metadata field measures physical exposure time, end-to-end latency or decoded receiver rate. The service's `local_pipeline_frames` counts `fakesink` handoffs in local mode and completed JPEG buffers before RTP in network mode. Receiver FPS requires a separate decoded-frame count on Ubuntu.
 
 If the driver really confirms 30/1 FPS in the illustrative request, the nominal duration is 1/30 second; that is a metadata calculation, not an observed frame interval. A driver-confirmed 15/1 mode would use 1/15 second instead. Receiver-side counts over measured time establish delivered FPS; board-side caps and counters cannot substitute for them.
 
 ## Bus, state and teardown
 
-GStreamer moves through NULL, READY, PAUSED and PLAYING. A successful link does not prove caps negotiation, and an asynchronous state transition requires completion checking. The controller owns pipeline, element and bus references. Its sync handler **observes** ERROR/end-of-stream (EOS) and returns `GST_BUS_PASS`; `gst_bus_pop()` is the consumer that drains and unreferences messages. A second bus consumer could steal the error from service observation.
+GStreamer moves through NULL, READY, PAUSED and PLAYING. An asynchronous transition requires completion checking, and caps negotiation occurs as frames flow. MediaController owns the pipeline, source plugin reference and bus. The pipeline bin owns attached elements. Streaming tracks its output elements and observation handles for teardown. The bus sync handler observes ERROR/end-of-stream (EOS) and returns `GST_BUS_PASS`. `gst_bus_pop()` removes a queued message and transfers ownership to `MediaController::poll_bus()`, which calls `gst_message_unref()` after handling it. Use one bus consumer so Service can observe faults.
 
-On Stop, the controller requests source stop/flushing, transitions the pipeline to NULL, waits for source quiescence, retries any pending frame release and unbinds the borrowed HAL pointer. CameraService then performs HAL stop/close/destroy and module-reference release. `unlock` signals flushing, while a separate Stop intent prevents `unlock_stop` from reopening capture during teardown. If quiescence or unbind fails, dependent objects remain owned and the service reports a fault rather than freeing borrowed storage. [Control lifecycle](control-subsystem.md#configure-start-stop-and-failure) explains the service side.
+On Stop, the controller closes snapshot admission and requests source stop/flushing. It confirms
+NULL and callback quiescence, retries any pending HAL frame release, then unbinds the source. It
+detaches the appsink callback and Capture probe, releases tee request pads and removes the RTP
+encoder probe if installed. The Local handoff connection follows the fakesink's lifetime.
+It clears the bus sync handler before releasing the bus and graph. CameraService
+can then perform its state-valid HAL cleanup. A failure to reach quiescence, release a pending frame
+or unbind retains the dependent context for retry. See the [shutdown contract](architecture/system-contracts.md#44-per-instance-serialization-and-shutdown).
 
 ## Verification boundary
 

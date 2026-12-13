@@ -1,5 +1,8 @@
 #include <camstream/grpc/camera_control_adapter.h>
 
+#include "../../../tests/media/jpeg_test_decode.h"
+#include "../../../tests/media/rtp_test_receiver.h"
+
 #include <grpcpp/grpcpp.h>
 
 #include <atomic>
@@ -37,20 +40,23 @@ struct Fixture
     std::shared_ptr<grpc::Channel> channel;
     std::unique_ptr<CameraControl::Stub> client;
 
-    explicit Fixture(camstream::CameraControlSettings settings)
-        : adapter(service, std::move(settings))
+    explicit Fixture(
+            camstream::CameraControlSettings settings, camstream::MediaOutputConfig media = {})
+        : service(std::move(media)), adapter(service, std::move(settings))
     {
         grpc::ServerBuilder builder;
         int port = 0;
         builder.AddListeningPort("127.0.0.1:0", grpc::InsecureServerCredentials(), &port);
         builder.RegisterService(&adapter);
         builder.SetMaxReceiveMessageSize(4096);
-        builder.SetMaxSendMessageSize(65536);
+        builder.SetMaxSendMessageSize(camstream::MAX_SNAPSHOT_MESSAGE_BYTES);
         server = builder.BuildAndStart();
         if (server && port != 0)
         {
-            channel = grpc::CreateChannel(
-                    "127.0.0.1:" + std::to_string(port), grpc::InsecureChannelCredentials());
+            grpc::ChannelArguments options;
+            options.SetMaxReceiveMessageSize(camstream::MAX_SNAPSHOT_MESSAGE_BYTES);
+            channel = grpc::CreateCustomChannel("127.0.0.1:" + std::to_string(port),
+                    grpc::InsecureChannelCredentials(), options);
             client = CameraControl::NewStub(channel);
         }
     }
@@ -82,7 +88,7 @@ grpc::Status get_status(Fixture& fixture, CameraStatus& reply, const char* camer
 
 grpc::Status configure(Fixture& fixture, std::uint64_t generation, CameraStatus& reply,
         std::uint32_t width = 64U, std::uint32_t height = 48U, std::uint32_t fps_numerator = 30U,
-        std::uint32_t fps_denominator = 1U)
+        std::uint32_t fps_denominator = 1U, const MediaProcessing* processing = nullptr)
 {
     ConfigureCameraRequest request;
     request.set_camera_id("camera0");
@@ -93,6 +99,10 @@ grpc::Status configure(Fixture& fixture, std::uint64_t generation, CameraStatus&
     mode->set_pixel_format(PIXEL_FORMAT_YUYV);
     mode->mutable_frame_rate()->set_numerator(fps_numerator);
     mode->mutable_frame_rate()->set_denominator(fps_denominator);
+    if (processing != nullptr)
+    {
+        *request.mutable_media() = *processing;
+    }
     grpc::ClientContext context;
     deadline(context);
     return fixture.client->ConfigureCamera(&context, request, &reply);
@@ -496,10 +506,127 @@ bool test_committed_reply_snapshot(Fixture& fixture)
             "successful Configure reply retains its commit snapshot across concurrent Stop");
 }
 
+bool test_media(const char* backend, const char* plugin)
+{
+    gst_init(nullptr, nullptr);
+    camstream::test::Receiver receiver;
+    if (!expect(receiver.open(), "open media receiver"))
+    {
+        return false;
+    }
+    Fixture fixture({backend, plugin, "simulated0"},
+            {camstream::MediaOutputMode::RtpJpeg, "127.0.0.1", receiver.port});
+    if (!expect(fixture.client != nullptr, "start media RPC server"))
+    {
+        return false;
+    }
+    CameraStatus reply;
+    MediaProcessing defaults;
+    MediaProcessing equal;
+    equal.mutable_scale()->set_width(64U);
+    equal.mutable_scale()->set_height(48U);
+    const auto configure_media = [&](std::uint64_t generation, const MediaProcessing& media)
+    { return configure(fixture, generation, reply, 64U, 48U, 30U, 1U, &media); };
+    if (!expect(configure(fixture, 0U, reply).ok() && reply.generation() == 1U,
+                "legacy Configure to new server") ||
+            !expect(configure_media(1U, defaults).ok() && reply.generation() == 1U,
+                    "empty processing is a duplicate") ||
+            !expect(configure_media(1U, equal).ok() && !reply.media().committed().has_scale() &&
+                            reply.generation() == 1U,
+                    "equal-sized processing normalizes to a duplicate") ||
+            !expect(transition(fixture, false, 1U, reply).ok(), "reset legacy session"))
+    {
+        return false;
+    }
+    MediaProcessing combined;
+    combined.set_capture_enabled(true);
+    combined.mutable_scale()->set_width(32U);
+    combined.mutable_scale()->set_height(24U);
+    MediaProcessing invalid = combined;
+    invalid.mutable_scale()->set_height(32U);
+    if (!expect(configure_media(2U, invalid).error_code() == grpc::StatusCode::INVALID_ARGUMENT &&
+                        get_status(fixture, reply).ok() && reply.state() == CAMERA_STATE_IDLE &&
+                        !reply.has_media() && reply.generation() == 2U,
+                "invalid scaling rolls back") ||
+            !expect(configure_media(2U, combined).ok() && reply.generation() == 3U &&
+                            reply.media().committed().capture_enabled() &&
+                            !reply.media().has_effective_output(),
+                    "Configure commits processing before observing output") ||
+            !expect(configure_media(3U, defaults).error_code() ==
+                            grpc::StatusCode::FAILED_PRECONDITION,
+                    "different processing requires Stop") ||
+            !expect(transition(fixture, true, 3U, reply).ok() && reply.generation() == 4U &&
+                            reply.media().effective_output().width() == 32U &&
+                            reply.media().effective_output().height() == 24U &&
+                            receiver.pull_frames(3U, 32, 24),
+                    "Start returns negotiated 32x24 and receiver decodes it"))
+    {
+        return false;
+    }
+
+    const auto capture = [&](std::optional<std::uint64_t> generation, SnapshotReply& snapshot)
+    {
+        grpc::ClientContext context;
+        deadline(context);
+        CaptureSnapshotRequest request;
+        request.set_camera_id("camera0");
+        if (generation)
+        {
+            request.set_expected_generation(*generation);
+        }
+        return fixture.client->CaptureSnapshot(&context, request, &snapshot);
+    };
+    SnapshotReply snapshot;
+    if (!expect(capture(std::nullopt, snapshot).error_code() == grpc::StatusCode::INVALID_ARGUMENT,
+                "snapshot requires explicit generation") ||
+            !expect(capture(3U, snapshot).error_code() == grpc::StatusCode::FAILED_PRECONDITION,
+                    "stale snapshot generation rejected") ||
+            !expect(capture(4U, snapshot).ok() && snapshot.width() == 64U &&
+                            snapshot.height() == 48U && snapshot.generation() == 4U &&
+                            snapshot.ByteSizeLong() <= camstream::MAX_SNAPSHOT_MESSAGE_BYTES &&
+                            decode_jpeg(snapshot.jpeg().data(), snapshot.jpeg().size(), 64, 48),
+                    "RPC JPEG decodes at original 64x48") ||
+            !expect(receiver.pull_frames(8U, 32, 24),
+                    "receiver decodes more post-capture frames than its buffered capacity") ||
+            !expect(get_status(fixture, reply).ok() && reply.generation() == 4U &&
+                            reply.last_operation().operation() == CAMERA_OPERATION_START,
+                    "snapshot leaves generation and last mutation unchanged") ||
+            !expect(transition(fixture, false, 4U, reply).ok() && !reply.has_media(),
+                    "Stop clears committed and effective media") ||
+            !expect(capture(5U, snapshot).error_code() == grpc::StatusCode::FAILED_PRECONDITION,
+                    "capture after Stop"))
+    {
+        return false;
+    }
+
+    SnapshotReply maximum;
+    maximum.set_jpeg(std::string(camstream::MAX_SNAPSHOT_BYTES, '0'));
+    maximum.set_width(1920U);
+    maximum.set_height(1080U);
+    maximum.set_generation(UINT64_MAX);
+    CaptureSnapshotRequest oversized;
+    oversized.set_camera_id(std::string(4096, '0'));
+    oversized.set_expected_generation(5U);
+    grpc::ClientContext context;
+    deadline(context);
+    std::printf("RTP/JPEG decoded=32x24 snapshot decoded=64x48 bytes=%zu generation=4\n",
+            snapshot.jpeg().size());
+    return expect(maximum.ByteSizeLong() > 65536U &&
+                           maximum.ByteSizeLong() <= camstream::MAX_SNAPSHOT_MESSAGE_BYTES,
+                   "maximum protobuf snapshot fits bounded transport") &&
+           expect(fixture.client->CaptureSnapshot(&context, oversized, &snapshot).error_code() ==
+                           grpc::StatusCode::RESOURCE_EXHAUSTED,
+                   "server retains 4096-byte receive cap");
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
 {
+    if (argc == 4 && std::string(argv[3]) == "--media")
+    {
+        return test_media(argv[1], argv[2]) ? 0 : 1;
+    }
     if (argc != 3)
     {
         return 2;

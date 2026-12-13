@@ -19,13 +19,24 @@ transitive includes. Put public constants and types beside their public contract
 test seams beside their owner. Group functions by responsibility and lifecycle so acquisition and its
 cleanup can be reviewed together.
 
+Use conventional C++ classes with explicit private state and out-of-line implementation. Prefer
+direct composition for components whose lifetimes follow their owner. Add indirection only when
+an actual requirement justifies it. MediaController coordinates the shared pipeline, bus and
+teardown. Streaming owns the selected output and sender observations. Capture gates snapshot
+requests, tracks the admitted encoder job and copies the resulting JPEG. The scaler functions
+validate and configure the optional downscale. Keep these internal headers under Media's `src/`
+and expose the required includes through CMake build interfaces. Shared media value types live
+under `include/`. MediaController is an internal interface for source-tree consumers.
+
 ## Naming and source organization
 
 Keep the established `camstream_camera_*` public C names, `camera_*` backend callbacks and `v4l2_*`
-private helpers. Internal C helpers name the action or invariant they enforce; C++ class and method
-names follow their existing interface, with `snake_case_` for private members. Use existing uppercase
-macro/constant conventions and do not rename ABI or protobuf fields for style. Boolean names should
-state the condition or intent (`module_loaded_`, `stop_intent`), while resource and lock names identify
+private helpers. Internal C helpers name the action or invariant they enforce. Use PascalCase for
+C++ classes and `m_camelCase` for private C++ member variables in production code, tests and test
+doubles. Keep snake_case for C functions, C structure members, C++ methods, local variables, parameters
+and filenames where the existing contract permits it. Preserve public fields, overrides, ABI and
+protobuf identifiers. Use existing uppercase macro/constant conventions. Boolean names should
+state the condition or intent (`m_moduleLoaded`, `stop_intent`), while resource and lock names identify
 what they own or serialize. Put units in names when ambiguous (`timeout_ms`, `frame_count`), and
 distinguish HAL public tokens from backend-private tokens. Test names should identify the operation and
 failure being exercised rather than a historical milestone.
@@ -72,10 +83,10 @@ if (camera != NULL && (active == NULL || !valid_active(active)))
 }
 ```
 
-In the [controller](../../libs/gstreamer-controller/src/gstreamer_controller.cpp), long `g_object_set()` calls keep each property beside its value so a reviewer can check the queue limit and drop policy:
+In the private [Streaming component](../../libs/media/src/streaming/streaming.cpp), long `g_object_set()` calls keep each property beside its value so a reviewer can check the queue limit and drop policy:
 
 ```cpp
-g_object_set(queue_,
+g_object_set(m_queue,
         "max-size-buffers", maximum_queued_frames,
         "max-size-bytes", 0U,
         "max-size-time", G_GUINT64_CONSTANT(0),
@@ -83,10 +94,11 @@ g_object_set(queue_,
         nullptr);
 ```
 
-Keep public C headers self-contained for C11 and C++17 consumers. The 19 default CTest entries are
-organized under `tests/build-compatibility/`, `tests/camera-hal/`, `tests/camera-service/`,
-`tests/network/` and component-local tests; see [verification](../verification.md) for registration
-and optional diagnostics. A test should name the failing stage and clean up what it acquired. CMake
+Keep public C headers self-contained for C11 and C++17 consumers. Keep tests beside their component
+or under `tests/build-compatibility/`, `tests/camera-hal/`, `tests/camera-service/`, `tests/network/`
+and `tests/media/` for cross-component media and snapshot RPC scenarios. See
+[verification](../verification.md) for the current CTest inventory and optional diagnostics.
+A test should name the failing stage and clean up what it acquired. CMake
 groups target creation, compile settings, dependencies and installation without hiding dependencies
 behind extra abstractions; board scripts check required preparation and cleanup commands and never
 report success after a required cleanup failure. Keep Linux kernel style separate from userspace rules.
@@ -99,7 +111,7 @@ Public frame tokens and backend-private tokens are distinct identities. Failed r
 
 ## C++17 and C boundaries
 
-CameraService owns its HAL camera and module client reference. GStreamerController owns its pipeline and bus; the source borrows HAL. Use RAII with a deleter matched to the C API and inspect GStreamer transfer annotations before bin-add or unref. A class owning an FD, `GstObject*` or HAL handle must not copy it accidentally: delete copy operations or define valid value semantics. Permit moves only when the moved-from object remains destructible. `std::unique_ptr` denotes exclusive ownership; `std::shared_ptr` requires a real shared lifetime and does not make its object thread-safe.
+CameraService owns its HAL camera and module client reference. MediaController owns its pipeline and bus; the source borrows HAL. Use RAII with a deleter matched to the C API and inspect GStreamer transfer annotations before bin-add or unref. A class owning an FD, `GstObject*` or HAL handle must not copy it accidentally: delete copy operations or define valid value semantics. Permit moves only when the moved-from object remains destructible. `std::unique_ptr` denotes exclusive ownership; `std::shared_ptr` requires a real shared lifetime and does not make its object thread-safe.
 
 A borrowed `const T&`, pointer or `std::string_view` must not outlive its storage. A nullable pointer says nothing about ownership; `std::move` permits a move but does not guarantee one. Destructors do not throw. No C++ exception may escape a C callback; contain it inside the callback and preserve its declared return type, including void cleanup. The C11 HAL does not need a bridge for callbacks that violate this contract. Never return a pointer into a temporary C++ string.
 
@@ -111,15 +123,15 @@ The source uses bounded HAL wait/acquire, validates format, token, plane, stride
 
 Inspect transfer annotations for each `GstElement`, `GstPad`, `GstCaps`, `GstBuffer`, `GstMemory`, `GstBus`, `GstMessage` and `GstClock`. Pair buffer map/unmap and release owned caps, messages, `GError` and debug strings on every path. Linking elements does not prove caps negotiation; `GST_STATE_CHANGE_ASYNC` does not prove PLAYING. Source PTS approximates acquisition using pipeline running time; nominal duration uses active FPS, not delivered FPS. Mark first frames and sequence gaps with `DISCONT`.
 
-The bus sync handler observes ERROR/EOS and returns `GST_BUS_PASS`; `gst_bus_pop()` consumes and unreferences queued messages. Do not add a competing consumer. The poll FD from `gst_bus_get_pollfd()` is borrowed: never read, write or close it; keep the bus alive while polling and drain messages through GstBus APIs. Bus errors must reach service status, not only logs. A network Start or sender frame counter does not establish Ubuntu receipt or decoding.
+The bus sync handler observes ERROR/EOS and returns `GST_BUS_PASS`. `gst_bus_pop()` removes a queued message and transfers ownership to the caller. `MediaController::poll_bus()` processes the message and calls `gst_message_unref()`. Keep a single bus consumer. The poll FD from `gst_bus_get_pollfd()` is borrowed. Keep the bus alive while polling. Never read, write or close the FD. Drain messages through GstBus APIs. Bus errors must reach service status. Verify Ubuntu receipt and decoding at the receiver.
 
 Handle live-source `NO_PREROLL`/ASYNC transitions and `GstBaseSrc` `unlock`/`unlock_stop` according to their class contracts. A canceled source create with no outstanding token, or after successful checked release, returns `GST_FLOW_FLUSHING`; failed release retains cleanup ownership and returns `GST_FLOW_ERROR`, without publishing a buffer. The process can outlive multiple sessions, so do not call `gst_deinit` per Stop.
 
 ## Ownership and synchronization
 
-CameraService intentionally holds `operation_mutex_` across serialized service and same-instance HAL operations. A short generation/state lock alone does not provide HAL caller serialization. The source's in-flight gate coordinates capture with Stop; gRPC handlers and GStreamer callbacks can run on different threads. Document lock order, use condition-variable predicates and avoid detached resource-owning threads.
+CameraService intentionally holds `m_operationMutex` across serialized service and same-instance HAL operations. A short generation/state lock alone does not provide HAL caller serialization. The source's in-flight gate coordinates capture with Stop; gRPC handlers and GStreamer callbacks can run on different threads. Document lock order, use condition-variable predicates and avoid detached resource-owning threads.
 
-Controller Stop requests source stop/flushing, transitions pipeline to NULL, waits for quiescence, retries pending frame release, then unbinds. CameraService only then stops/closes/destroys HAL and releases the module client reference. `unlock` cancels a blocked create; `unlock_stop` must not reopen admission while Stop intent remains. If bounded quiescence fails, retain dependent contexts and report Faulted instead of racing teardown. Runtime's registry mutex must be released before loader/backend callbacks; it is separate from the service operation mutex.
+Controller Stop closes Capture admission, flushes the source, confirms NULL/quiescence, retries pending frame release and unbinds. It detaches Capture callbacks, probes and request pads, then releases the bus and graph before CameraService cleans up HAL and releases its module client reference. Follow the [shutdown contract](../architecture/system-contracts.md#44-per-instance-serialization-and-shutdown) when cleanup fails. `unlock` cancels a blocked create. `unlock_stop` must keep source admission closed while Stop intent remains. Runtime releases its registry mutex before loader/backend callbacks. The service operation mutex continues to serialize same-instance HAL operations.
 
 ## Logging and review
 

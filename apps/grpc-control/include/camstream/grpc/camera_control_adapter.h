@@ -8,6 +8,7 @@
 #ifdef CAMSTREAM_CONTROL_TESTING
 #include <functional>
 #endif
+#include <mutex>
 #include <string>
 
 namespace camstream
@@ -29,7 +30,7 @@ struct CameraControlSettings
  * fails before mutation. A deadline/cancellation observed before action prevents execution, while
  * cancellation after service commit cannot undo that operation. A lost/cancelled reply therefore
  * requires GetStatus reconciliation before retry. CameraStatus reports the local sender counter,
- * not receiver-decoded frames; media payload never crosses this interface.
+ * not receiver-decoded frames. CaptureSnapshot alone returns a bounded JPEG payload.
  */
 class CameraControlAdapter final : public control::v1::CameraControl::Service
 {
@@ -65,9 +66,21 @@ class CameraControlAdapter final : public control::v1::CameraControl::Service
     grpc::Status StopStream(grpc::ServerContext* context,
             const control::v1::TransitionRequest* request,
             control::v1::CameraStatus* reply) override;
+    /** @brief Captures one fresh original-resolution JPEG for the supplied generation. */
+    grpc::Status CaptureSnapshot(grpc::ServerContext* context,
+            const control::v1::CaptureSnapshotRequest* request,
+            control::v1::SnapshotReply* reply) override;
 
 #ifdef CAMSTREAM_CONTROL_TESTING
+    enum class SnapshotStage
+    {
+        Entered,
+        ReplyReady,
+        Finished
+    };
     void set_after_commit_hook(std::function<void(const char*)> hook);
+    /** Test seam. Install with no outstanding snapshot handlers. */
+    void set_snapshot_hook_for_test(std::function<void(SnapshotStage, grpc::StatusCode)> hook);
 #endif
 
   private:
@@ -75,10 +88,13 @@ class CameraControlAdapter final : public control::v1::CameraControl::Service
     grpc::Status map_result(const CameraServiceResult& result) const;
     void fill_status(const CameraServiceStatus& status, control::v1::CameraStatus* reply) const;
 
-    CameraService& service_;
-    CameraControlSettings settings_;
+    CameraService& m_service;
+    CameraControlSettings m_settings;
+    // Serializes application snapshot handling through reply validation, without queuing callers.
+    std::mutex m_snapshotAdmission;
 #ifdef CAMSTREAM_CONTROL_TESTING
-    std::function<void(const char*)> after_commit_hook_;
+    std::function<void(const char*)> m_afterCommitHook;
+    std::function<void(SnapshotStage, grpc::StatusCode)> m_snapshotHook;
 #endif
 };
 

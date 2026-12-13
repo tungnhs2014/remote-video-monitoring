@@ -5,7 +5,7 @@ TARGET_COMPILE_FEATURES(camstream-camera-service PUBLIC cxx_std_17)
 TARGET_COMPILE_OPTIONS(camstream-camera-service PRIVATE -Wall -Wextra -Wpedantic)
 TARGET_INCLUDE_DIRECTORIES(camstream-camera-service PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 TARGET_LINK_LIBRARIES(camstream-camera-service PUBLIC
-    camstream::gstreamer-controller camstream::camera-hal
+    camstream::media camstream::camera-hal
     PRIVATE camstream::common-log)
 
 IF(BUILD_TESTING AND CAMSTREAM_ENABLE_GRPC)

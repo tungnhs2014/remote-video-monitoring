@@ -72,7 +72,8 @@ static camstream_camera_status_t fault_open(camstream_camera_instance* instance,
     if (strcmp(source, "release-fail") != 0 && strcmp(source, "invalid-frame") != 0 &&
             strcmp(source, "acquire-fail") != 0 && strcmp(source, "wait-timeout") != 0 &&
             strcmp(source, "blocked-wait") != 0 && strcmp(source, "gated-release") != 0 &&
-            strcmp(source, "padded") != 0 && strcmp(source, "unsupported-active") != 0)
+            strcmp(source, "padded") != 0 && strcmp(source, "unsupported-active") != 0 &&
+            strcmp(source, "scaled-wait-timeout") != 0)
     {
         return CAMSTREAM_CAMERA_STATUS_NOT_SUPPORTED;
     }
@@ -82,7 +83,8 @@ static camstream_camera_status_t fault_open(camstream_camera_instance* instance,
                                   strcmp(source, "gated-release") == 0;
     instance->invalid_frame = strcmp(source, "invalid-frame") == 0;
     instance->fail_acquire = strcmp(source, "acquire-fail") == 0;
-    instance->wait_timeout = strcmp(source, "wait-timeout") == 0;
+    instance->wait_timeout =
+            strcmp(source, "wait-timeout") == 0 || strcmp(source, "scaled-wait-timeout") == 0;
     instance->blocked_wait =
             strcmp(source, "blocked-wait") == 0 || strcmp(source, "gated-release") == 0;
     instance->gated_release = strcmp(source, "gated-release") == 0;
@@ -137,6 +139,11 @@ static void fill_configuration(camstream_camera_stream_config_v1* configuration,
     memcpy(configuration->source_identifier, source, strlen(source) + 1U);
     configuration->width = 2U;
     configuration->height = 2U;
+    if (strcmp(source, "scaled-wait-timeout") == 0)
+    {
+        configuration->width = 64U;
+        configuration->height = 48U;
+    }
     configuration->pixel_format = CAMSTREAM_CAMERA_PIXEL_FORMAT_YUYV;
     configuration->frame_rate_numerator = 30U;
     configuration->frame_rate_denominator = 1U;

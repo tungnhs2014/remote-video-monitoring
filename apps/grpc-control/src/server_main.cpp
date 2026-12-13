@@ -167,7 +167,7 @@ int main(int argc, char* argv[])
         builder.AddListeningPort(address, grpc::InsecureServerCredentials());
         builder.RegisterService(&adapter);
         builder.SetMaxReceiveMessageSize(4096);
-        builder.SetMaxSendMessageSize(65536);
+        builder.SetMaxSendMessageSize(camstream::MAX_SNAPSHOT_MESSAGE_BYTES);
         std::unique_ptr<grpc::Server> server = builder.BuildAndStart();
         if (!server)
         {

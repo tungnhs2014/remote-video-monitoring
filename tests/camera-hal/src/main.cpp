@@ -124,25 +124,25 @@ class DirectHalProbe final
         {
             require_status(camstream_camera_hal_load_backend(backend_path.c_str()),
                     CAMSTREAM_CAMERA_STATUS_OK, "load simulated backend");
-            backend_loaded = true;
+            m_backendLoaded = true;
 
             require_status(camstream_camera_hal_load_backend(different_backend_path.c_str()),
                     CAMSTREAM_CAMERA_STATUS_INVALID_STATE, "load different active backend");
-            require_status(camstream_camera_create(&camera_a), CAMSTREAM_CAMERA_STATUS_OK,
+            require_status(camstream_camera_create(&m_cameraA), CAMSTREAM_CAMERA_STATUS_OK,
                     "create camera A");
-            require(camera_a != nullptr, "create camera A returned null");
-            require_status(camstream_camera_create(&camera_b), CAMSTREAM_CAMERA_STATUS_OK,
+            require(m_cameraA != nullptr, "create camera A returned null");
+            require_status(camstream_camera_create(&m_cameraB), CAMSTREAM_CAMERA_STATUS_OK,
                     "create camera B");
-            require(camera_b != nullptr, "create camera B returned null");
+            require(m_cameraB != nullptr, "create camera B returned null");
 
             char backend_name[32]{};
             std::uint32_t abi_version = 0U;
-            require_status(
-                    camstream_camera_get_backend_name(camera_a, backend_name, sizeof(backend_name)),
+            require_status(camstream_camera_get_backend_name(
+                                   m_cameraA, backend_name, sizeof(backend_name)),
                     CAMSTREAM_CAMERA_STATUS_OK, "get backend name");
             require(std::string(backend_name) == "simulated",
                     "unexpected constructor-registered backend identity");
-            require_status(camstream_camera_get_backend_abi_version(camera_a, &abi_version),
+            require_status(camstream_camera_get_backend_abi_version(m_cameraA, &abi_version),
                     CAMSTREAM_CAMERA_STATUS_OK, "get backend ABI version");
             require(abi_version == CAMSTREAM_CAMERA_BACKEND_ABI_VERSION_V2,
                     "simulated backend SPI version mismatch");
@@ -166,36 +166,36 @@ class DirectHalProbe final
 
     void confirm_cross_camera_frame_protection()
     {
-        prepare(camera_a);
-        prepare(camera_b);
+        prepare(m_cameraA);
+        prepare(m_cameraB);
 
         camstream_camera_frame_v1 frame_a{};
         camstream_camera_frame_v1 frame_b{};
         initialize_frame(frame_a);
         initialize_frame(frame_b);
-        require_status(camstream_camera_acquire_frame(camera_a, &frame_a),
+        require_status(camstream_camera_acquire_frame(m_cameraA, &frame_a),
                 CAMSTREAM_CAMERA_STATUS_OK, "acquire frame A");
-        require_status(camstream_camera_acquire_frame(camera_b, &frame_b),
+        require_status(camstream_camera_acquire_frame(m_cameraB, &frame_b),
                 CAMSTREAM_CAMERA_STATUS_OK, "acquire frame B");
         require(frame_a.frame_token != 0U, "frame A token is zero");
         require(frame_b.frame_token != 0U, "frame B token is zero");
         require(frame_a.frame_token != frame_b.frame_token,
                 "HAL frame tokens are not camera-unique");
 
-        require_status(camstream_camera_stop(camera_a), CAMSTREAM_CAMERA_STATUS_INVALID_STATE,
+        require_status(camstream_camera_stop(m_cameraA), CAMSTREAM_CAMERA_STATUS_INVALID_STATE,
                 "reject stop with an outstanding frame");
-        require_status(camstream_camera_close(camera_a), CAMSTREAM_CAMERA_STATUS_INVALID_STATE,
+        require_status(camstream_camera_close(m_cameraA), CAMSTREAM_CAMERA_STATUS_INVALID_STATE,
                 "reject close while started");
-        require_status(camstream_camera_release_frame(camera_b, frame_a.frame_token),
+        require_status(camstream_camera_release_frame(m_cameraB, frame_a.frame_token),
                 CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT, "reject cross-camera release");
-        require_status(camstream_camera_release_frame(camera_a, frame_a.frame_token),
+        require_status(camstream_camera_release_frame(m_cameraA, frame_a.frame_token),
                 CAMSTREAM_CAMERA_STATUS_OK, "release frame A");
-        require_status(camstream_camera_release_frame(camera_a, frame_a.frame_token),
+        require_status(camstream_camera_release_frame(m_cameraA, frame_a.frame_token),
                 CAMSTREAM_CAMERA_STATUS_INVALID_ARGUMENT, "reject stale frame A token");
-        require_status(camstream_camera_release_frame(camera_b, frame_b.frame_token),
+        require_status(camstream_camera_release_frame(m_cameraB, frame_b.frame_token),
                 CAMSTREAM_CAMERA_STATUS_OK, "release frame B");
-        finish(camera_a);
-        finish(camera_b);
+        finish(m_cameraA);
+        finish(m_cameraB);
 
         require_status(camstream_camera_hal_unload_backend(), CAMSTREAM_CAMERA_STATUS_INVALID_STATE,
                 "reject unload with live HAL instances");
@@ -204,20 +204,20 @@ class DirectHalProbe final
   private:
     void cleanup() noexcept
     {
-        camstream_camera_destroy(camera_b);
-        camstream_camera_destroy(camera_a);
-        camera_b = nullptr;
-        camera_a = nullptr;
-        if (backend_loaded)
+        camstream_camera_destroy(m_cameraB);
+        camstream_camera_destroy(m_cameraA);
+        m_cameraB = nullptr;
+        m_cameraA = nullptr;
+        if (m_backendLoaded)
         {
             static_cast<void>(camstream_camera_hal_unload_backend());
-            backend_loaded = false;
+            m_backendLoaded = false;
         }
     }
 
-    camstream_camera* camera_a = nullptr;
-    camstream_camera* camera_b = nullptr;
-    bool backend_loaded = false;
+    camstream_camera* m_cameraA = nullptr;
+    camstream_camera* m_cameraB = nullptr;
+    bool m_backendLoaded = false;
 };
 
 void test_failed_load_recovery(const std::string& missing_registration_path,

@@ -13,6 +13,7 @@ service CameraControl
     rpc ConfigureCamera(ConfigureCameraRequest) returns (CameraStatus);
     rpc StartStream(TransitionRequest) returns (CameraStatus);
     rpc StopStream(TransitionRequest) returns (CameraStatus);
+    rpc CaptureSnapshot(CaptureSnapshotRequest) returns (SnapshotReply);
 }
 
 message ListCamerasRequest {}
@@ -72,6 +73,44 @@ message ConfigureCameraRequest
     {
         uint64 expected_generation = 3;
     }
+    // Absent or empty retains unscaled streaming with snapshots disabled.
+    MediaProcessing media = 4;
+}
+
+message ScaleDimensions
+{
+    uint32 width = 1;
+    uint32 height = 2;
+}
+
+message MediaProcessing
+{
+    ScaleDimensions scale = 1;
+    bool capture_enabled = 2;
+}
+
+message MediaStatus
+{
+    MediaProcessing committed = 1;
+    // Present after an output frame is observed with validated caps.
+    StreamMode effective_output = 2;
+}
+
+message CaptureSnapshotRequest
+{
+    string camera_id = 1;
+    oneof generation_precondition
+    {
+        uint64 expected_generation = 2;
+    }
+}
+
+message SnapshotReply
+{
+    bytes jpeg = 1;
+    uint32 width = 2;
+    uint32 height = 3;
+    uint64 generation = 4;
 }
 
 message TransitionRequest
@@ -128,4 +167,5 @@ message CameraStatus
     string last_error = 8;
     // True only when the service reports Streaming; it is not a receiver-delivery claim.
     bool stream_active = 9;
+    MediaStatus media = 10;
 }

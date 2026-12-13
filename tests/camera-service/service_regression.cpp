@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
+#include <future>
 #include <new>
 #include <string>
 #include <thread>
@@ -296,6 +297,81 @@ int main(int argc, char* argv[])
                     "blocked cleanup idle"))
     {
         return 1;
+    }
+
+    using camstream::SnapshotCode;
+    using namespace std::chrono_literals;
+    const camstream::MediaProcessingConfig capture{std::nullopt, true};
+    for (const bool inject_fault : {true, false})
+    {
+        const char* source = inject_fault ? "gated-release" : "blocked-wait";
+        if (!expect(service.configure(faults, plugin, request(source, 2U, 2U), {}, capture).success,
+                    "configure capture fault fixture"))
+        {
+            return 1;
+        }
+        hooks = load_fault_hooks(faults);
+        if (!expect(hooks.module != nullptr && hooks.wait_active && hooks.release_wait &&
+                            service.start().success && wait_until(hooks.wait_active),
+                    "start capture with bounded fault gate"))
+        {
+            return 1;
+        }
+        const auto generation = service.status().generation;
+        std::atomic<unsigned> polls{0U};
+        std::atomic<bool> cancel{false};
+        auto pending = std::async(std::launch::async,
+                [&]
+                {
+                    return service.snapshot(generation, std::chrono::steady_clock::now() + 1s,
+                            [&]
+                            {
+                                ++polls;
+                                return cancel.load();
+                            });
+                });
+        // Service and Capture each check before admission. The next check follows a bounded wait.
+        const bool waiting = wait_until([&] { return polls.load() >= 3U; });
+        bool correct = false;
+        if (inject_fault)
+        {
+            hooks.release_wait();
+            const auto captured = pending.get();
+            const auto faulted = service.status();
+            correct = captured.code == SnapshotCode::PipelineFault &&
+                      faulted.state == camstream::CameraServiceState::Faulted &&
+                      faulted.generation == generation + 1U &&
+                      faulted.last_operation == camstream::CameraServiceOperation::Start &&
+                      !service.stop().success &&
+                      service.status().state == camstream::CameraServiceState::Idle;
+        }
+        else
+        {
+            std::promise<void> entered_stop;
+            auto entered = entered_stop.get_future();
+            auto cleanup = std::async(std::launch::async,
+                    [&]
+                    {
+                        entered_stop.set_value();
+                        return service.stop(generation);
+                    });
+            const bool serialized = entered.wait_for(250ms) == std::future_status::ready &&
+                                    cleanup.wait_for(25ms) == std::future_status::timeout &&
+                                    !service.quiescence_started_for_test();
+            cancel.store(true);
+            const auto cancelled = pending.get();
+            hooks.release_wait();
+            correct = serialized && cancelled.code == SnapshotCode::Cancelled &&
+                      cleanup.get().success &&
+                      service.status().state == camstream::CameraServiceState::Idle;
+        }
+        dlclose(hooks.module);
+        if (!expect(waiting && correct, inject_fault
+                                                ? "pending snapshot surfaces bus fault"
+                                                : "Stop follows serialized capture cancellation"))
+        {
+            return 1;
+        }
     }
 
     std::puts("CameraService lifecycle and fault regressions: PASS");

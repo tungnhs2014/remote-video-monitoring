@@ -54,6 +54,7 @@ ADD_EXECUTABLE(camstream-grpc-client src/client_main.cpp)
 
 TARGET_COMPILE_FEATURES(camstream-grpc-client PRIVATE cxx_std_17)
 TARGET_COMPILE_OPTIONS(camstream-grpc-client PRIVATE -Wall -Wextra -Wpedantic)
+TARGET_INCLUDE_DIRECTORIES(camstream-grpc-client PRIVATE ${PROJECT_SOURCE_DIR}/libs/media/include)
 TARGET_LINK_LIBRARIES(camstream-grpc-client PRIVATE camstream-grpc-proto)
 
 INSTALL(TARGETS camstream-grpc-server RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Runtime)
@@ -66,7 +67,8 @@ IF(BUILD_TESTING)
 
     TARGET_COMPILE_FEATURES(camstream-grpc-integration-test PRIVATE cxx_std_17)
     TARGET_COMPILE_OPTIONS(camstream-grpc-integration-test PRIVATE -Wall -Wextra -Wpedantic)
-    TARGET_LINK_LIBRARIES(camstream-grpc-integration-test PRIVATE camstream-grpc-adapter)
+    TARGET_LINK_LIBRARIES(camstream-grpc-integration-test PRIVATE
+        camstream-grpc-adapter PkgConfig::CAMSTREAM_GST_APP)
     ADD_DEPENDENCIES(camstream-grpc-integration-test camstream-camera-backend-simulated gstcamstreamsrc)
 
     ADD_TEST(NAME camstream-grpc-integration

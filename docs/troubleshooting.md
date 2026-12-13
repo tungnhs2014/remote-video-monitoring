@@ -8,12 +8,12 @@ Diagnose the [system journey](architecture.md#complete-operational-lifecycle) fr
 | Capture node exists, but mode negotiation fails | Kernel V4L2 interface and userspace backend | `v4l2-ctl --list-devices`; backend `VIDIOC_QUERYCAP`/`VIDIOC_S_FMT` error and `errno` | Confirm the correct capture node, actual supported mode and first failed ioctl |
 | Backend fails to load | HAL Backend Runtime and module binding | Service log `dlopen failed for backend` or `invalid backend binding`; inspect target `ldd` | A compatible module logs `loaded backend ... through SPI v2 binding`; check module path and target library closure |
 | Frames stop or release fails | V4L2 Stream, HAL token mapping and source | `status`; `VIDIOC_DQBUF reported a recoverable frame error` or `HAL release_frame failed; token retained for session cleanup` | Inspect queue/release status and USB logs; do not treat failed release as successful ownership transfer |
-| Pipeline faults or Stop fails | GStreamerController and `camstreamsrc` | `gst-inspect-1.0`; `start failed:`, `bus error:` or `pending HAL frame release or source unbind failed` | Check factories, bus error and quiescence before HAL teardown |
+| Pipeline faults or Stop fails | MediaController and `camstreamsrc` | `gst-inspect-1.0`; `start failed:`, `bus error:` or `pending HAL frame release or source unbind failed` | Check factories, bus error and quiescence before HAL teardown |
 | RPC unavailable or stale generation | CameraService, gRPC server and client | Process/listener check, `status`, `last_operation` and `last_error` | Verify listener address and reconcile Status before retrying a mutation |
 | Sender runs, but UDP does not reach Ubuntu | Board network and receiver route/firewall | `RVM_MEDIA_HOST`, `RVM_MEDIA_PORT`, interface address and route | Match numeric destination and UDP port; do not infer delivery from Start or a sender frame counter |
 | UDP arrives, but no decoded image | Ubuntu RTP/JPEG receiver | `gst-launch-1.0 -v` caps/errors or test receiver decoded count | Check RTP caps, depayload and decoder before changing camera configuration |
 
-The quoted markers are substrings of the current [Runtime](../libs/camera-hal/src/camera_backend_runtime.c), [V4L2](../backends/camera/v4l2/src/v4l2_stream.c), [source](../plugins/camstreamsrc/src/camstreamsrc.c) and [controller](../libs/gstreamer-controller/src/gstreamer_controller.cpp) messages; they are not a complete log catalog. A missing marker does not prove a component succeeded.
+The quoted markers are substrings of the current [Runtime](../libs/camera-hal/src/camera_backend_runtime.c), [V4L2](../backends/camera/v4l2/src/v4l2_stream.c), [source](../plugins/camstreamsrc/src/camstreamsrc.c) and [controller](../libs/media/src/media_controller.cpp) messages; they are not a complete log catalog. A missing marker does not prove a component succeeded.
 
 ## Board power, USB and boot identity
 
@@ -41,7 +41,7 @@ v4l2-ctl -d /dev/videoX --list-formats-ext
 
 Replace `/dev/videoX` with the observed capture node. An advertised YUYV mode and FPS interval are capability reports, not proof of sustained delivery. Compare client `requested` and driver-confirmed `active` modes in `status`; network RTP/JPEG also requires the controller's dimension constraints. The [V4L2 configuration code](../backends/camera/v4l2/src/v4l2_config.c) negotiates format and interval. Do not force a requested value into the active report.
 
-A `V4L2_BUF_FLAG_ERROR` warning is recoverable if the backend discards and requeues the frame. A failed `VIDIOC_QBUF`, invalid metadata or repeated timeout needs its own logged errno and status. Avoid simultaneous `v4l2-ctl --stream-*` or `v4l2src` capture while RVM owns the camera. See [camera frame ownership](camera-subsystem.md#configuration-and-frame-ownership).
+A `V4L2_BUF_FLAG_ERROR` warning is recoverable if the backend discards and requeues the frame. A failed `VIDIOC_QBUF` is a syscall error with an `errno`. Invalid frame metadata is a validation failure that reports its own reason. The source retries bounded wait/acquire timeouts while running and can do so without a per-frame warning. If frames remain absent, check state, counters and the first reported device or pipeline error. Avoid simultaneous `v4l2-ctl --stream-*` or `v4l2src` capture while RVM owns the camera. See [camera frame ownership](camera-subsystem.md#configuration-and-frame-ownership).
 
 For an independent V4L2 capture check, first stop the RVM camera owner on the board and verify no server process remains. Use the **observed Video Capture node** and a mode listed by that node; this example requests the historically reported C270 mode. The command writes only to `/dev/null`. Restart the service only after the diagnostic exits:
 
@@ -79,18 +79,30 @@ An init exit status alone does not prove association; association does not prove
 ls -l /usr/lib/camstream/backends/
 ldd /usr/bin/camstream-grpc-server
 ldd /usr/lib/gstreamer-1.0/libgstcamstreamsrc.so
+readlink /usr/lib/libgstcamstreamsrc.so
 gst-inspect-1.0 camstreamsrc
 gst-inspect-1.0 jpegenc
 gst-inspect-1.0 rtpjpegpay
 gst-inspect-1.0 udpsink
+gst-inspect-1.0 videoscale  # Scaling
+gst-inspect-1.0 appsink      # Capture
 cat /var/log/remote-video-monitoring.log
 ```
 
-A missing backend, wrong architecture or missing target dependency prevents the constructor binding/loader path. A missing plugin or media factory prevents pipeline construction. Factory discovery still does not prove frame delivery. The HAL Core retains a public token after failed release; the source must publish no normal frame and Controller retries pending release after quiescence. A later cleanup warning must not hide the initiating error. Inspect the [camera](camera-subsystem.md) and [media](media-subsystem.md) ownership paths before changing code.
+A missing backend, wrong architecture or missing target dependency prevents constructor binding. Check that the alias targets `gstreamer-1.0/libgstcamstreamsrc.so`. A required factory that cannot load prevents pipeline construction for its mode. Verify actual delivery separately. HAL Core retains a public token after failed release. The source publishes no normal frame and Controller retries pending release after quiescence. Record both initiating and cleanup errors. Inspect the [camera](camera-subsystem.md) and [media](media-subsystem.md) ownership paths before changing code.
 
 ## GStreamer state and service cleanup
 
-**BBB or Pi.** `CameraService::status()` polls the bus while Streaming; an ERROR or end-of-stream can move Service to Faulted after an earlier Start success. Check `status` and the service log together. If Stop fails, the expected order is source stop/flushing → pipeline NULL → quiescence → pending-token retry/unbind → HAL stop/close/destroy → module unload. Failure to quiesce retains dependent objects; forcing a kill is not evidence of clean release. Restart only after determining the outstanding state and preserving the first error.
+If a scaled Start fails, verify `videoscale` discovery and compare the active camera dimensions
+with the requested output's aspect ratio and RTP/JPEG limits. An observed startup timeout can
+also mean the source produced no frames. Query Status after rollback. For snapshot failures,
+check the committed capture flag, current generation and Streaming state. RESOURCE_EXHAUSTED can
+mean a concurrent snapshot RPC, an oversized JPEG or an earlier admitted job still waiting for
+completion. Retry after the first caller completes. If the encoder slot
+remains busy, Stop and Configure again before restarting. A client write failure can leave a
+partial local file. Choose a new path for the next capture.
+
+**BBB or Pi.** `CameraService::status()` polls the bus while Streaming. An ERROR or end-of-stream can move Service to Faulted after an earlier Start success. Check Status and the service log together. Compare the failure with the [shutdown contract](architecture/system-contracts.md#44-per-instance-serialization-and-shutdown), from closing Capture admission through pipeline quiescence, token retry, unbind, graph cleanup and state-valid HAL teardown. Controller teardown failures retain dependent objects. A forced kill cannot demonstrate clean release. Determine the outstanding state and preserve the original error before restarting.
 
 ## gRPC process, listener and generation
 
@@ -112,7 +124,7 @@ The default `127.0.0.1:50051` is only reachable on the board. Remote plaintext g
 
 **Both machines.** If Start succeeds but Ubuntu shows no image, confirm `RVM_MEDIA_MODE=rtp-jpeg`, Ubuntu's current numeric IPv4 in `RVM_MEDIA_HOST`, matching UDP port and route/firewall. Start the [single receiver](getting-started.md#receive-video-on-ubuntu) before StartStream and inspect `gst-launch-1.0 -v` caps/errors. UDP has no acknowledgement: a successful BBB/Pi Start does not prove packet arrival or JPEG decode.
 
-Keep requested FPS, driver-confirmed active FPS, board `local_pipeline_frames` and **Ubuntu decoded receiver FPS** separate. The board counter is before RTP packetization. Stop `gst-launch-1.0` before using the test receiver on the same UDP port; record decoded count and measured interval for each cycle. PTS and nominal duration alone do not prove exposure time or network jitter. If packets arrive but JPEG decode fails, inspect RTP caps and payloader/depayloader before changing HAL.
+Keep requested FPS, driver-confirmed active FPS and Ubuntu decoded receiver FPS separate. Board `local_pipeline_frames` counts fakesink handoffs in Local mode and pre-RTP JPEG buffers in Network mode. Stop `gst-launch-1.0` before using the test receiver on the same UDP port. Record a decoded count over a measured interval for each cycle. Record PTS and duration separately from decoded FPS. If packets arrive but JPEG decode fails, inspect RTP caps and the payloader/depayloader before changing HAL.
 
 ## Evidence and escalation
 
@@ -120,4 +132,4 @@ Keep requested FPS, driver-confirmed active FPS, board `local_pipeline_frames` a
 
 ## Misleading observations
 
-A `/dev/videoX` node shows that Linux exposed an interface; only an actual configured stream and received frames establish capture. An RPC Start result shows local state, not Ubuntu delivery. `local_pipeline_frames` counts board-side buffers before RTP, not decoded receiver FPS. Idle state can follow a cleanup warning: inspect `last_operation`, `last_error` and the server log before calling teardown clean. Buildroot `target/` is a staging tree, not proof of a fresh `sdcard.img` or booted firmware. Each stronger claim needs its own observation in [verification](verification.md).
+A `/dev/videoX` node shows that Linux exposed an interface. Verify capture with a configured stream and actual frames. An RPC Start result shows board-side state. Measure Ubuntu decoding at the receiver. Idle can follow a cleanup warning. Inspect `last_operation`, `last_error` and the server log before judging teardown. Buildroot `target/` describes staging. Check the image payload and booted firmware separately as described in [verification](verification.md).

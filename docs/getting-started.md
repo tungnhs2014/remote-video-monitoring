@@ -8,14 +8,14 @@ The [architecture guide](architecture.md#purpose-and-example) follows an **illus
 
 **Ubuntu.** Have an RVM checkout, a C11/C++17 compiler, CMake 3.16+, `pkg-config`, GLib/GStreamer development libraries, gRPC/Protobuf development libraries and generators, Git, and Buildroot's [required host tools](https://buildroot.org/downloads/manual/manual.html). On Ubuntu 22.04, the previously reviewed package set was:
 
-Run the Ubuntu command blocks in one shell, or reassign `RVM_WORKSPACE`, `RVM_ROOT`, `BR_SRC`, `BR_OUT` and `BOARD` to the recorded values when opening a new shell.
+Run the Ubuntu command blocks in Bash, including the interactive `read -p` blocks. Reassign `RVM_WORKSPACE`, `RVM_ROOT`, `BR_SRC`, `BR_OUT` and `BOARD` to the recorded values when opening a new shell.
 
 ```sh
 sudo apt update && sudo apt install build-essential binutils diffutils findutils gawk sed cmake pkg-config git ca-certificates \
   libglib2.0-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   libgrpc++-dev libprotobuf-dev protobuf-compiler protobuf-compiler-grpc \
   gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
-  bc bzip2 cpio dosfstools e2fsprogs file gzip patch perl rsync tar unzip util-linux wget xz-utils python3
+  bc bzip2 cpio dosfstools e2fsprogs fdisk file gzip iproute2 patch perl rsync tar unzip util-linux wget xz-utils python3
 ```
 
 Package names may vary on another Ubuntu release. Check that host headers and libraries match before configuring CMake. Buildroot uses its own target sysroot; host packages do not replace missing ARM dependencies.
@@ -39,12 +39,12 @@ test -z "$RVM_STATUS" || {
   echo 'RVM source has local changes; record and resolve before a reproducible build' >&2
   exit 1
 }
-pkg-config --modversion gstreamer-1.0 gstreamer-base-1.0 glib-2.0 grpc++ protobuf || exit 1
+pkg-config --modversion gstreamer-1.0 gstreamer-base-1.0 gstreamer-app-1.0 glib-2.0 grpc++ protobuf || exit 1
 protoc --version || exit 1
 command -v grpc_cpp_plugin || exit 1
 ```
 
-If the target directory already exists but is not an RVM Git checkout, stop and inspect it rather than cloning over it. Buildroot's local-source package copies the **working tree**, including uncommitted application changes.
+If the target directory already exists but is not an RVM Git checkout, stop and inspect it rather than cloning over it. Buildroot's local-source package copies a [filtered subset](platform-integration.md#provenance-and-new-boards) of the working tree, including uncommitted application changes.
 
 The known Buildroot input is tag `2026.02.3` at commit `679b9ead7620bbf193620d1ebf56f53c1764d37a`. Fetch it separately and verify identity before using either board defconfig:
 
@@ -73,7 +73,7 @@ If the Buildroot directory already exists, verify it instead of cloning. Stop on
 cd "$RVM_ROOT" || exit 1
 cmake -S . -B .local-artifacts/host -DCAMSTREAM_ENABLE_GRPC=ON -DBUILD_TESTING=ON || exit 1
 cmake --build .local-artifacts/host --parallel || exit 1
-ctest --test-dir .local-artifacts/host --output-on-failure || exit 1
+(cd .local-artifacts/host && ctest --output-on-failure) || exit 1
 test -x .local-artifacts/host/apps/grpc-control/camstream-grpc-client || exit 1
 GST_PLUGIN_PATH="$RVM_ROOT/.local-artifacts/host/plugins/camstreamsrc" gst-inspect-1.0 camstreamsrc || exit 1
 ```
@@ -88,7 +88,8 @@ Host tests exercise simulated and fake-I/O paths according to available dependen
 cd "$RVM_ROOT" || exit 1
 BOARD=bbb                         # Set to bbb or rpi3bplus before continuing.
 case "$BOARD" in
-  bbb|rpi3bplus) ;;
+  bbb) EXPECTED_HOSTNAME=rvm-bbb ;;
+  rpi3bplus) EXPECTED_HOSTNAME=rvm-rpi3bplus ;;
   *) echo 'Unsupported BOARD' >&2; exit 1 ;;
 esac
 BR_OUT="$RVM_ROOT/.local-artifacts/buildroot-$BOARD-$(date +%Y%m%d-%H%M%S)"
@@ -98,7 +99,17 @@ if [ -e "$BR_OUT" ] || [ -L "$BR_OUT" ]; then
 fi
 make -C "$BR_SRC" O="$BR_OUT" BR2_EXTERNAL="$RVM_ROOT/br2-external" \
   BR2_DEFCONFIG="$RVM_ROOT/br2-external/configs/rvm_${BOARD}_defconfig" defconfig || exit 1
-grep -E '^BR2_(TARGET_GENERIC_HOSTNAME|PACKAGE_REMOTE_VIDEO_MONITORING|PACKAGE_GRPC|PACKAGE_GSTREAMER1)=' "$BR_OUT/.config" || exit 1
+grep -Fx "BR2_TARGET_GENERIC_HOSTNAME=\"$EXPECTED_HOSTNAME\"" "$BR_OUT/.config" || exit 1
+for SYMBOL in BR2_PACKAGE_REMOTE_VIDEO_MONITORING BR2_PACKAGE_GRPC BR2_PACKAGE_PROTOBUF \
+  BR2_PACKAGE_GSTREAMER1 BR2_PACKAGE_GST1_PLUGINS_BASE BR2_PACKAGE_GST1_PLUGINS_BASE_PLUGIN_APP \
+  BR2_PACKAGE_GST1_PLUGINS_BASE_PLUGIN_VIDEOCONVERTSCALE BR2_PACKAGE_GST1_PLUGINS_GOOD \
+  BR2_PACKAGE_GST1_PLUGINS_GOOD_JPEG BR2_PACKAGE_GST1_PLUGINS_GOOD_PLUGIN_RTP \
+  BR2_PACKAGE_GST1_PLUGINS_GOOD_PLUGIN_UDP; do
+  grep -Fx "$SYMBOL=y" "$BR_OUT/.config" || {
+    printf 'Required setting missing: %s=y\n' "$SYMBOL" >&2
+    exit 1
+  }
+done
 make -C "$BR_SRC" O="$BR_OUT" BR2_EXTERNAL="$RVM_ROOT/br2-external" -j4 || exit 1
 test -s "$BR_OUT/images/sdcard.img" || exit 1
 sha256sum "$BR_OUT/images/sdcard.img" || exit 1
@@ -119,16 +130,17 @@ Review the selected config values and stop if the expected genimage input is not
 
 ```sh
 test -x "$BR_OUT/target/usr/bin/camstream-grpc-server" || exit 1
+test -s "$BR_OUT/target/usr/lib/libcamstream-camera-hal.so" || exit 1
 test -f "$BR_OUT/target/usr/lib/camstream/backends/libcamstream-camera-backend-v4l2.so" || exit 1
 test -f "$BR_OUT/target/usr/lib/gstreamer-1.0/libgstcamstreamsrc.so" || exit 1
-test -L "$BR_OUT/target/usr/lib/libgstcamstreamsrc.so" || exit 1
+test "$(readlink "$BR_OUT/target/usr/lib/libgstcamstreamsrc.so")" = gstreamer-1.0/libgstcamstreamsrc.so || exit 1
 file "$BR_OUT/target/usr/bin/camstream-grpc-server" || exit 1
 readelf -A "$BR_OUT/target/usr/bin/camstream-grpc-server" || exit 1
 readelf -d "$BR_OUT/target/usr/bin/camstream-grpc-server" | grep -E 'NEEDED|RPATH|RUNPATH' || exit 1
 ls -lh "$BR_OUT/images/sdcard.img" || exit 1
 ```
 
-Inspect every `NEEDED` library in the target image and reject host paths in RPATH/RUNPATH. Preserve the RVM Git status, Buildroot commit, `.config`, toolchain identity and image hash as one evidence set. Build and image integrity are not boot evidence.
+Inspect every `NEEDED` library in the target image and reject host paths in RPATH/RUNPATH. These file checks apply to `target/`. Check the actual image payload below and verify the installed alias and factories after boot. Preserve the RVM Git status, Buildroot commit, `.config`, toolchain identity and image hash as one evidence set.
 
 ## Flash and verify the selected board
 
@@ -229,6 +241,17 @@ test -x "$HOST_DEBUGFS" || exit 1
 test -n "${RVM_WORKSPACE:-}" || exit 1
 test "$(sha256sum "$IMAGE")" = "$IMAGE_SHA" || exit 1
 test "$(sha256sum "$ROOTFS")" = "$ROOTFS_SHA" || exit 1
+# Verify plugin files and the loader alias before writing a manifest.
+"$HOST_DEBUGFS" -R 'stat /usr/lib/libgstcamstreamsrc.so' "$ROOTFS" |
+  grep -F 'Fast link dest: "gstreamer-1.0/libgstcamstreamsrc.so"' || exit 1
+for PLUGIN in libgstapp.so libgstvideoconvertscale.so libgstjpeg.so libgstrtp.so libgstudp.so; do
+  "$HOST_DEBUGFS" -R "stat /usr/lib/gstreamer-1.0/$PLUGIN" "$ROOTFS" |
+    grep -E 'Type:[[:space:]]+regular' || {
+      printf 'Missing plugin in image rootfs: %s\n' "$PLUGIN" >&2
+      exit 1
+    }
+done
+# Extract and hash the four production binaries.
 EXTRACT_DIR="$(mktemp -d)" || exit 1
 RUNTIME_MANIFEST="$RVM_WORKSPACE/evidence/${BOARD}-runtime-${IMAGE_SHA%% *}.sha256"
 if [ -e "$RUNTIME_MANIFEST" ] || [ -L "$RUNTIME_MANIFEST" ]; then
@@ -253,7 +276,11 @@ test "$(sha256sum "$ROOTFS")" = "$ROOTFS_SHA" || exit 1
 printf 'Selected image manifest: %s\n' "$RUNTIME_MANIFEST"
 ```
 
-Keep the manifest with the image hash and build record. Its relative paths are intended for checking from `/` on the booted board. Extraction creates temporary copies outside the repository; keep them private or remove them after preserving the manifest.
+Keep the manifest with the image hash and build record. It covers four regular binaries at
+paths relative to `/` on the booted board. The separate read-only `debugfs stat` checks verify
+the alias target and plugin files in the selected rootfs. Factory discovery follows after boot.
+Extraction creates temporary copies outside the repository. Keep them private or remove them
+after preserving the manifest.
 
 `/boot` or `/boot/efi` may have no separate mount; inspect the resulting tree anyway. Stop if identity or ancestry is uncertain. Unmount **each mounted partition on that confirmed disk** using its observed full path, then inspect `lsblk` and swap again. Do not continue while a selected-disk filesystem is mounted or swap is active:
 
@@ -379,6 +406,8 @@ grep '^RVM_' /etc/default/remote-video-monitoring || exit 1
 ps | grep '[c]amstream-grpc-server' || exit 1
 netstat -lnt | grep ':50051' || exit 1
 cat /var/log/remote-video-monitoring.log
+test "$(readlink /usr/lib/libgstcamstreamsrc.so)" = gstreamer-1.0/libgstcamstreamsrc.so || exit 1
+test -f /usr/lib/gstreamer-1.0/libgstcamstreamsrc.so || exit 1
 gst-inspect-1.0 camstreamsrc || exit 1
 ```
 
@@ -423,6 +452,20 @@ gst-inspect-1.0 udpsink || exit 1
 cat /var/log/remote-video-monitoring.log
 ```
 
+Use the file check for the alias named `libgstcamstreamsrc.so` and the factory name `camstreamsrc`
+for `gst-inspect-1.0`. For network scaling, also check:
+
+```sh
+gst-inspect-1.0 videoscale || exit 1  # Scaling
+```
+
+For Capture in either output mode, check both factories:
+
+```sh
+gst-inspect-1.0 jpegenc || exit 1
+gst-inspect-1.0 appsink || exit 1
+```
+
 ## Receive video on Ubuntu
 
 **Ubuntu.** Start exactly one receiver on the configured UDP port before requesting Start. This pipeline displays video and `-v` prints negotiated caps:
@@ -434,23 +477,25 @@ gst-launch-1.0 -v udpsrc port=5004 \
   ! rtpjpegdepay ! jpegdec ! videoconvert ! autovideosink
 ```
 
-For a numeric **decoded receiver** count, stop `gst-launch-1.0` so the port is free and run the test receiver immediately before each Start. It exists only in a host build with `BUILD_TESTING=ON`:
-
-```sh
-RVM_ROOT="${RVM_WORKSPACE:-$HOME/rvm-workspace}/remote-video-monitoring"
-"$RVM_ROOT/.local-artifacts/host/tests/network/camstream-network-pipeline-test" --receive 5004 15
-```
-
-Record its decoded count, observation interval, dimensions and first/last PTS; repeat for cycle two. The board's `local_pipeline_frames` is measured before RTP packetization and cannot substitute for this result.
+For a numeric decoded-frame count, close the display receiver to free the UDP port. The
+host test receiver built with `BUILD_TESTING=ON` reports decoded count, dimensions,
+its requested observation window (`interval_s`) and first/last PTS. Report those fields
+separately. To report decoded FPS, count decoded frames over a measured interval.
+Neither the PTS pair nor the requested window supplies an actual buffer duration.
+If measuring duration, record it from decoded-buffer metadata in a separate receiver run.
 
 ## Control two sessions from Ubuntu
 
-**Ubuntu, another terminal.** Replace the address with the board interface selected in `RVM_LISTEN`. The client queries current generation before each mutation. Use a camera mode actually returned by `capabilities`; 640×480 YUYV at 15/1 is the previously reported C270 example, not a guarantee for another camera.
+**Ubuntu Bash.** Replace the address with the board interface selected in `RVM_LISTEN`.
+The client queries the generation before each mutation. Choose a mode returned by
+`capabilities`. The historical C270 example uses 640×480 YUYV at 15/1.
 
 ```sh
 RVM_ROOT="${RVM_WORKSPACE:-$HOME/rvm-workspace}/remote-video-monitoring"
 CLIENT="$RVM_ROOT/.local-artifacts/host/apps/grpc-control/camstream-grpc-client"
+RECEIVER="$RVM_ROOT/.local-artifacts/host/tests/network/camstream-network-pipeline-test"
 BOARD_ADDR=192.0.2.10:50051  # Replace with the actual board IPv4 and port.
+test -x "$RECEIVER" || exit 1
 "$CLIENT" --server "$BOARD_ADDR" list || exit 1
 "$CLIENT" --server "$BOARD_ADDR" capabilities || exit 1
 run_mutation()
@@ -460,18 +505,103 @@ run_mutation()
   "$CLIENT" --server "$BOARD_ADDR" status || true
   return 1
 }
-run_mutation configure 640 480 15 1 || exit 1
-run_mutation start || exit 1
-sleep 10
-"$CLIENT" --server "$BOARD_ADDR" status || exit 1
-run_mutation stop || exit 1
-"$CLIENT" --server "$BOARD_ADDR" status || exit 1
-run_mutation configure 640 480 15 1 || exit 1
-run_mutation start || exit 1
-sleep 10
-"$CLIENT" --server "$BOARD_ADDR" status || exit 1
-run_mutation stop || exit 1
-"$CLIENT" --server "$BOARD_ADDR" status || exit 1
+start_receiver()
+{
+  PORT_USERS="$(ss -H -lun 'sport = :5004')" || return 1
+  if [ -n "$PORT_USERS" ]; then
+    echo 'UDP port 5004 is already in use' >&2
+    return 1
+  fi
+  "$RECEIVER" --receive 5004 15 &
+  RECEIVER_PID=$!
+  for ATTEMPT in 1 2 3 4 5 6 7 8 9 10; do
+    if ss -H -lunp 'sport = :5004' | grep -Fq "pid=$RECEIVER_PID,"; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  echo 'Receiver did not bind UDP port 5004 in time' >&2
+  wait "$RECEIVER_PID" || true
+  return 1
+}
 ```
 
-Observe caps/video or decoded counts separately during both approximate ten-second cycles. Expect Configured after Configure, Streaming after Start and Idle after a successful Stop. A timed-out mutation may still have committed; query Status before retrying. Use [troubleshooting](troubleshooting.md) for the first failed boundary and [verification](verification.md) to record revision-specific evidence.
+**Cycle one.** Configure while Idle, then bind the receiver before sending Start. The
+receiver runs for a finite window and prints its own summary. Stop the board stream and
+collect that summary before proceeding.
+
+```sh
+run_mutation configure 640 480 15 1 || exit 1
+start_receiver || exit 1
+run_mutation start || exit 1
+sleep 10
+"$CLIENT" --server "$BOARD_ADDR" status || exit 1
+run_mutation stop || exit 1
+"$CLIENT" --server "$BOARD_ADDR" status || exit 1
+wait "$RECEIVER_PID" || exit 1
+```
+
+**Cycle two.** Verify Idle and record the first receiver's results. Then run this block
+with a fresh receiver so the count covers only the second stream.
+
+```sh
+run_mutation configure 640 480 15 1 || exit 1
+start_receiver || exit 1
+run_mutation start || exit 1
+sleep 10
+"$CLIENT" --server "$BOARD_ADDR" status || exit 1
+run_mutation stop || exit 1
+"$CLIENT" --server "$BOARD_ADDR" status || exit 1
+wait "$RECEIVER_PID" || exit 1
+```
+
+Expect Configured after Configure, Streaming after Start and Idle after a successful Stop.
+Check that the receiver is still active during each observation. If its window finishes
+early, stop the sender, record the incomplete result and repeat the cycle with a longer
+receiver window. If any command fails after Configure, query Status and resolve the
+session before starting another one. The network-mode board counter measures JPEG output
+before RTP packetization. Keep it separate from the receiver's decoded count.
+Use [troubleshooting](troubleshooting.md) for the first failed boundary and
+[verification](verification.md) to record revision-specific evidence.
+
+## Scale video and save a snapshot
+
+On Ubuntu, use the same client and verified camera mode. Begin each check with an Idle
+server already set to RTP/JPEG. Start a separate [display receiver](#receive-video-on-ubuntu)
+before each Start and keep its negotiated caps output. Use a new file path when saving a JPEG.
+
+**Capture without scaling.** Use the original active camera dimensions for both output paths.
+The example requests 640×480:
+
+```sh
+run_mutation configure 640 480 15 1 --enable-capture || exit 1
+run_mutation start || exit 1
+"$CLIENT" --server "$BOARD_ADDR" status || exit 1
+"$CLIENT" --server "$BOARD_ADDR" capture --output snapshot.jpg || exit 1
+file snapshot.jpg || exit 1
+run_mutation stop || exit 1
+```
+
+Verify the JPEG opens and matches the active camera dimensions. The CLI reads the current
+generation before Capture and saves the reply on Ubuntu. A write failure returns an error
+and can leave a partial file. Resolve the session before starting another check.
+
+**Scaling without Capture.** Stop the earlier receiver and confirm the server is Idle.
+Start a fresh display receiver. Request a smaller same-aspect network output:
+
+```sh
+run_mutation configure 640 480 15 1 --scale 320 240 --disable-capture || exit 1
+run_mutation start || exit 1
+"$CLIENT" --server "$BOARD_ADDR" status || exit 1
+run_mutation stop || exit 1
+```
+
+Record `active` as the driver-confirmed camera mode that defines the source's YUY2 caps.
+Record `effective_output` separately as the negotiated raw YUY2 caps observed at the
+network JPEG encoder input. In the Ubuntu receiver's `-v` output, inspect the depayloader's
+`image/jpeg` caps and the decoder's raw output dimensions. Use the decoded dimensions if the
+encoded caps omit size. The RTP caps identify the transport. Expect a 320×240 decoded result
+for the example when the active camera confirms
+640×480. If a test enables both options, the JPEG reply should remain at the active
+camera size while network video is scaled. For Local mode omit `--scale`. Configure
+without media options restores unscaled output and disables Capture.
